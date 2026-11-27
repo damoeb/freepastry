@@ -42,8 +42,6 @@ import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 
 import org.slf4j.Logger;
-import rice.Continuation;
-import rice.Futures;
 import rice.Outcome;
 import rice.environment.Environment;
 import rice.p2p.commonapi.Application;
@@ -61,7 +59,6 @@ import rice.p2p.glacier.VersioningPast;
 import rice.p2p.past.PastContent;
 import rice.p2p.past.PastContentHandle;
 import rice.p2p.past.gc.ExpiringPast;
-import rice.p2p.past.gc.RefreshOutcomes;
 import rice.p2p.past.rawserialization.PastContentDeserializer;
 import rice.p2p.past.rawserialization.PastContentHandleDeserializer;
 import rice.p2p.util.DebugCommandHandler;
@@ -289,22 +286,5 @@ public class GlacierImpl implements Glacier, ExpiringPast, VersioningPast, Appli
 
   @Override
   public void setContentHandleDeserializer(PastContentHandleDeserializer deserializer) {
-  }
-
-  // ----- the Continuation overloads of VersioningPast, on top of the future methods above -----
-
-  @Override
-  public void lookup(Id id, long version, Continuation<? super PastContent, Exception> command) {
-    Futures.forward(lookup(id, version), command, environment);
-  }
-
-  @Override
-  public void lookupHandles(Id id, long version, int num, Continuation<? super PastContentHandle[], Exception> command) {
-    Futures.forward(lookupHandles(id, version, num), command, environment);
-  }
-
-  @Override
-  public void refresh(Id[] ids, long[] versions, long[] expirations, Continuation<? super Object[], Exception> command) {
-    Futures.forward(refresh(ids, versions, expirations).thenApply(RefreshOutcomes::toArray), command, environment);
   }
 }
