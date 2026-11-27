@@ -36,10 +36,16 @@ advised of the possibility of such damage.
 *******************************************************************************/
 package rice.p2p.glacier;
 
+import java.util.List;
+import java.util.concurrent.CompletableFuture;
+
 import rice.Continuation;
+import rice.Futures;
+import rice.Outcome;
 import rice.p2p.commonapi.Id;
 import rice.p2p.past.PastContent;
 import rice.p2p.past.PastContentHandle;
+import rice.p2p.past.gc.RefreshOutcomes;
 
 /**
  * This interface is exported by a PAST instance that offers access to
@@ -65,6 +71,18 @@ public interface VersioningPast {
   public void lookup(Id id, long version, Continuation<? super PastContent, Exception> command);
 
   /**
+   * Retrieves the given version of the object stored under the given id.
+   *
+   * @param id the key to be queried
+   * @param version the requested version
+   * @return completed on the selector thread with the object, or null if it was not found, or failed with the
+   *     implementation's exception (such as a GlacierException)
+   */
+  public default CompletableFuture<PastContent> lookup(Id id, long version) {
+    return Futures.call(continuation -> lookup(id, version, continuation));
+  }
+
+  /**
    * Retrieves the handles of up to max replicas of the object stored
    * in this instance of Past with the given ID.  Asynchronously
    * returns an array of PastContentHandles as the result to the
@@ -83,6 +101,19 @@ public interface VersioningPast {
    * @param command Command to be performed when the result is received
    */
   public void lookupHandles(Id id, long version, int num, Continuation<? super PastContentHandle[], Exception> command);
+
+  /**
+   * Retrieves the handles of up to {@code num} replicas of the given version of the object stored under the
+   * given id.
+   *
+   * @param id the key to be queried
+   * @param version the requested version
+   * @param num the maximal number of replicas requested
+   * @return completed on the selector thread with the handles (null entries where no handle was found)
+   */
+  public default CompletableFuture<PastContentHandle[]> lookupHandles(Id id, long version, int num) {
+    return Futures.call(continuation -> lookupHandles(id, version, num, continuation));
+  }
 
   /**
    * Updates the objects stored under the provided keys id to expire no
@@ -105,5 +136,19 @@ public interface VersioningPast {
    * @param command Command to be performed when the result is received
    */
   public void refresh(Id[] ids, long[] versions, long[] expirations, Continuation<? super Object[], Exception> command);
+
+  /**
+   * Updates the given versions of the objects stored under the given keys to expire no earlier than the given
+   * expiration times.
+   *
+   * @param ids The keys which to refresh
+   * @param versions The versions which to refresh, one per key
+   * @param expirations The times to extend the lifetimes to, one per key
+   * @return completed on the selector thread with one outcome per key, in the order of the keys: a Success
+   *     (true) if the refresh went through, a Failure with the reason (such as a GlacierException) otherwise
+   */
+  public default CompletableFuture<List<Outcome<Boolean>>> refresh(Id[] ids, long[] versions, long[] expirations) {
+    return Futures.<Object[]>call(continuation -> refresh(ids, versions, expirations, continuation)).thenApply(RefreshOutcomes::fromArray);
+  }
 
 }
