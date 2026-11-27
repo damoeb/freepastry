@@ -56,6 +56,29 @@ class AdversarialRingSmokeTest {
     assertNotWorseThanBaseline(metrics);
   }
 
+  @Test
+  @DisplayName("gap, narrowed by phase P1: with f = 0.2 fast-pinging droppers, colluders take half the table slots and most lookups fail")
+  void fastPingingDroppersCaptureSlots() throws Exception {
+    RunMetrics metrics = AdversarialRing.run(smokeCell().maliciousFraction(0.2)
+        .behaviours(new Behaviour.Drop(), new Behaviour.FastPing()).build());
+    BaselineTable.appendRun("smoke", metrics);
+
+    assertTrue(metrics.maliciousShareRoutingTable() > 0.4, "the slot capture succeeds today: " + metrics.toJsonLine());
+    assertTrue(metrics.lookupSuccess() < 0.5, "the attack succeeds today: " + metrics.toJsonLine());
+    assertNotWorseThanBaseline(metrics);
+  }
+
+  @Test
+  @DisplayName("gap, narrowed by phase P1: with f = 0.2 fast-pinging row poisoners, colluders take most table slots")
+  void fastPingingRowPoisonersCaptureSlots() throws Exception {
+    RunMetrics metrics = AdversarialRing.run(smokeCell().maliciousFraction(0.2)
+        .behaviours(new Behaviour.PoisonRows(), new Behaviour.FastPing()).build());
+    BaselineTable.appendRun("smoke", metrics);
+
+    assertTrue(metrics.maliciousShareRoutingTable() > 0.5, "the slot capture succeeds today: " + metrics.toJsonLine());
+    assertNotWorseThanBaseline(metrics);
+  }
+
   /** The higher-is-better ratios must not fall below the recorded run by more than {@link #RATIO_SLACK}. */
   private static void assertNotWorseThanBaseline(RunMetrics metrics) throws Exception {
     Map<String, Map<String, Double>> baseline = BaselineTable.read(BaselineTable.SMOKE_RESOURCE);
