@@ -83,6 +83,12 @@ transport_ssl_handshake_queue_length = 64
 logging_rate_limit_max_lines = 10
 logging_rate_limit_interval_millis = 60000
 transport_epoch_max_num_addresses = 2
+# proximity of a peer: the median of its last transport_proximity_window ping RTTs younger than
+# transport_proximity_max_age_millis (not the minimum ever, which one forged pong could set for good)
+transport_proximity_window = 8
+transport_proximity_max_age_millis = 600000
+# at most one proximity ping per peer in this time
+transport_proximity_ping_throttle_millis = 5000
 transport_sr_max_num_hops = 5
 
 # proximity neighbor selection

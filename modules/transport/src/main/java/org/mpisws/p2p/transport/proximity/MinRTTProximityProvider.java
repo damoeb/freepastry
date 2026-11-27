@@ -36,10 +36,14 @@ advised of the possibility of such damage.
 *******************************************************************************/
 package org.mpisws.p2p.transport.proximity;
 
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
+
+import static rice.environment.params.ConfigChecks.requireNonNegative;
+import static rice.environment.params.ConfigChecks.requirePositive;
 
 import org.jspecify.annotations.Nullable;
 import org.mpisws.p2p.transport.liveness.PingListener;
@@ -48,6 +52,13 @@ import org.slf4j.Logger;
 import rice.environment.Environment;
 import rice.environment.time.TimeSource;
 
+/**
+ * The proximity of a peer from the RTTs of the pings to it: the median of the last {@code transport_proximity_window}
+ * samples that are younger than {@code transport_proximity_max_age_millis} (design 2a, "windowed RTT"). It used to be
+ * the minimum ever, so that one forged low sample (an on-path pong forger) stuck for ever. When every sample is older
+ * than the maximum age, the last value stays and the next {@link #proximity} pings again. Listeners hear of every
+ * change, also of a rise. The name stays for compatibility.
+ */
 public class MinRTTProximityProvider<Identifier> implements ProximityProvider<Identifier>, PingListener<Identifier> {
 
    /**
@@ -61,9 +72,21 @@ public class MinRTTProximityProvider<Identifier> implements ProximityProvider<Id
 
    TimeSource time;
 
-   int pingThrottle = 5000; // TODO: Make configurable
+   /** {@code transport_proximity_ping_throttle_millis}: at most one ping per peer in this time */
+  final long pingThrottleMillis;
+
+  /** {@code transport_proximity_window}: the RTT samples the median is taken over */
+  final int sampleWindow;
+
+  /** {@code transport_proximity_max_age_millis}: older samples do not count */
+  final long sampleMaxAgeMillis;
 
   public MinRTTProximityProvider(Pinger<Identifier> pinger, Environment env) {
+    this.pingThrottleMillis = requireNonNegative("transport_proximity_ping_throttle_millis",
+        env.getParameters().getLong("transport_proximity_ping_throttle_millis"));
+    this.sampleWindow = requirePositive("transport_proximity_window", env.getParameters().getInt("transport_proximity_window"));
+    this.sampleMaxAgeMillis = requirePositive("transport_proximity_max_age_millis",
+        env.getParameters().getLong("transport_proximity_max_age_millis"));
     this.tl = pinger;
     this.logger = env.getLogManager().getLogger(MinRTTProximityProvider.class, null);
     this.time = env.getTimeSource();
@@ -75,7 +98,7 @@ public class MinRTTProximityProvider<Identifier> implements ProximityProvider<Id
   public int proximity(Identifier identifier, @Nullable Map<String, Object> options) {
     PeerMessageWriter manager = getManager(identifier);
     int ret = manager.proximity;
-    if (ret == DEFAULT_PROXIMITY) {
+    if (ret == DEFAULT_PROXIMITY || manager.isStale()) {
       manager.ping(options);
     }
     return ret;
@@ -119,8 +142,15 @@ public class MinRTTProximityProvider<Identifier> implements ProximityProvider<Id
     // the remote route of this manager
     private final Identifier identifier;
 
-    // the current best-known proximity of this route
+    // the current proximity of this route: the median of the fresh samples
     private int proximity;
+
+    // the last samples, a ring buffer: RTT and when it arrived
+    private final int[] sampleRtts = new int[sampleWindow];
+    private final long[] sampleMillis = new long[sampleWindow];
+    private int sampleCount;
+    private int nextSample;
+    private long lastSampleMillis = Long.MIN_VALUE;
 
     private long lastPingTime = Integer.MIN_VALUE; // we don't want underflow, but we don't want this to be zero either
     /**
@@ -136,8 +166,8 @@ public class MinRTTProximityProvider<Identifier> implements ProximityProvider<Id
 
     public void ping(@Nullable Map<String, Object> options) {
       long now = time.currentTimeMillis();
-      if ((now - lastPingTime) < pingThrottle) {
-        logger.atDebug().log(() -> "Dropping ping because pingThrottle."+(pingThrottle - (now - lastPingTime)));
+      if ((now - lastPingTime) < pingThrottleMillis) {
+        logger.atDebug().log(() -> "Dropping ping because pingThrottle."+(pingThrottleMillis - (now - lastPingTime)));
         return;
       }
       lastPingTime = now;
@@ -152,11 +182,34 @@ public class MinRTTProximityProvider<Identifier> implements ProximityProvider<Id
     protected void markProximity(int proximity, @Nullable Map<String, Object> options) {
       if (proximity < 0) throw new IllegalArgumentException("proximity must be >= 0, was:"+proximity);
       logger.trace("{}.markProximity({})", this, proximity);
-      if (this.proximity > proximity) {
-        logger.debug("{} updating proximity to {}", this, proximity);
-        this.proximity = proximity;
-        notifyProximityListeners(identifier, proximity, options);
+      long nowMillis = time.currentTimeMillis();
+      sampleRtts[nextSample] = proximity;
+      sampleMillis[nextSample] = nowMillis;
+      nextSample = (nextSample + 1) % sampleWindow;
+      if (sampleCount < sampleWindow) sampleCount++;
+      lastSampleMillis = nowMillis;
+      int median = freshMedian(nowMillis);
+      if (this.proximity != median) {
+        logger.debug("{} updating proximity to {}", this, median);
+        this.proximity = median;
+        notifyProximityListeners(identifier, median, options);
       }
+    }
+
+    /** The upper median of the samples younger than the maximum age; the newest sample is always one of them. */
+    private int freshMedian(long nowMillis) {
+      int[] fresh = new int[sampleCount];
+      int freshCount = 0;
+      for (int i = 0; i < sampleCount; i++) {
+        if (nowMillis - sampleMillis[i] <= sampleMaxAgeMillis) fresh[freshCount++] = sampleRtts[i];
+      }
+      Arrays.sort(fresh, 0, freshCount);
+      return fresh[freshCount / 2];
+    }
+
+    /** Whether the newest sample is older than the maximum age, so that the proximity needs a new ping. */
+    boolean isStale() {
+      return sampleCount > 0 && time.currentTimeMillis() - lastSampleMillis > sampleMaxAgeMillis;
     }
 
     @Override
