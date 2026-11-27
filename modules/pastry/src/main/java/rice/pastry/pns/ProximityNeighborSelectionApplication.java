@@ -515,7 +515,7 @@ public class ProximityNeighborSelectionApplication extends PastryAppl implements
               // fix it up to not throw an error if the number is too big
               if (i < 0) i = 0;
 
-              cancellable.attach(seekThroughRouteRows(i,depth,nearNode,new Continuation<NodeHandle, Exception>(){
+              cancellable.attach(seekThroughRouteRows(i,depth,nearNode,MAX_ROUTE_ROW_STEPS,new Continuation<NodeHandle, Exception>(){
 
                 @Override
                 public void receiveResult(NodeHandle result) {
@@ -553,11 +553,21 @@ public class ProximityNeighborSelectionApplication extends PastryAppl implements
    * @param i the routing table row to fetch
    * @param depth the number of rows in the routing table
    * @param currentClosest the closest node found so far
+   * @param stepsLeft route rows it may still fetch; at 0 it settles for {@code currentClosest}, so that rows that lead
+   *     round in a circle (equal proximities, or rows a colluder made up) cannot keep a joiner fetching for ever
    * @param returnToMe receives the closest node
    * @return a handle to cancel the search
    */
+  /** The most route rows one search for a near node fetches: a few walks up a 40-row table. */
+  static final int MAX_ROUTE_ROW_STEPS = 128;
+
   private Cancellable seekThroughRouteRows(final short i, final short depth, final NodeHandle currentClosest,
-      final Continuation<NodeHandle, Exception> returnToMe) {
+      final int stepsLeft, final Continuation<NodeHandle, Exception> returnToMe) {
+    if (stepsLeft <= 0) {
+      logger.info("Stopping the search for a near node at {} after {} route rows", currentClosest, MAX_ROUTE_ROW_STEPS);
+      returnToMe.receiveResult(currentClosest);
+      return null;
+    }
     final AttachableCancellable cancellable = new AttachableCancellable();
 
     // base case
@@ -575,7 +585,7 @@ public class ProximityNeighborSelectionApplication extends PastryAppl implements
               // recursive case
               short newIndex = (short)(i+1);
               if (newIndex > depth-1) newIndex = (short)(depth-1);
-              seekThroughRouteRows(newIndex, depth, nearNode, returnToMe);
+              seekThroughRouteRows(newIndex, depth, nearNode, stepsLeft - 1, returnToMe);
             }
           }
 
@@ -671,7 +681,8 @@ public class ProximityNeighborSelectionApplication extends PastryAppl implements
     for (NodeHandle nodeHandle : temp) {
       final NodeHandle tempNode = nodeHandle;
       logger.trace("closestToMe checking prox on {}({},{})", tempNode, handle, handles);
-      cancellable.attach(getProximity(handle, new Continuation<Integer, IOException>(){
+      // the proximity of each candidate: measuring handle for all of them made the choice arbitrary
+      cancellable.attach(getProximity(tempNode, new Continuation<Integer, IOException>(){
 
         @Override
         public void receiveResult(Integer result) {
