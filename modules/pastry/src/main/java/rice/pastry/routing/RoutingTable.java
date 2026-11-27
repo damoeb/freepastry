@@ -103,6 +103,9 @@ public class RoutingTable implements NodeSetEventSource {
 
   private int maxEntries;
 
+  /** when a full slot replaces a live entry */
+  private final RouteSetPolicy routeSetPolicy;
+
   Logger logger;
 
   final int cols, rows;
@@ -115,6 +118,14 @@ public class RoutingTable implements NodeSetEventSource {
    */
 
   public RoutingTable(NodeHandle me, int max, byte base, PastryNode pn) {
+    this(me, max, base, pn, RouteSetPolicy.IMMEDIATE);
+  }
+
+  /**
+   * @param policy when a full slot replaces a live entry by a closer handle
+   */
+  public RoutingTable(NodeHandle me, int max, byte base, PastryNode pn, RouteSetPolicy policy) {
+    this.routeSetPolicy = policy;
     logger = pn.getEnvironment().getLogManager().getLogger(RoutingTable.class,null);
     this.pn = pn;
     idBaseBitLength = base;
@@ -130,7 +141,7 @@ public class RoutingTable implements NodeSetEventSource {
     for (int i = 0; i < rows; i++) {
       int myCol = myNodeId.getDigit(i, idBaseBitLength);
       // insert this node at the appropriate column
-      routingTable[i][myCol] = new RouteSet(maxEntries,i,myCol, pn, myNodeHandle);
+      routingTable[i][myCol] = new RouteSet(maxEntries,i,myCol, pn, myNodeHandle, routeSetPolicy);
       routingTable[i][myCol].setRoutingTable(this);
     }
   }
@@ -417,7 +428,7 @@ public class RoutingTable implements NodeSetEventSource {
 
     if (routingTable[diffDigit][digit] == null) {
       // allocate a RouteSet
-      routingTable[diffDigit][digit] = new RouteSet(maxEntries,diffDigit,digit, pn);
+      routingTable[diffDigit][digit] = new RouteSet(maxEntries,diffDigit,digit, pn, routeSetPolicy);
       routingTable[diffDigit][digit].setRoutingTable(this);
     }
 

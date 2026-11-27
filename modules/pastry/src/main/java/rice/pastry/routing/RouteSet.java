@@ -74,6 +74,12 @@ public class RouteSet implements PastryNodeHandleSet,
   int col;
   PastryNode localNode;
 
+  /** when a full set replaces a live entry; see {@link RouteSetPolicy} */
+  private final RouteSetPolicy policy;
+
+  /** when each entry entered the set, on the local clock; kept only while the policy has a tenure */
+  private final long[] insertedAtMillis;
+
   /**
    * Constructor.
    *
@@ -81,18 +87,46 @@ public class RouteSet implements PastryNodeHandleSet,
    */
 
   public RouteSet(int maxSize, int row, int column, PastryNode local, NodeHandle initialVal) {
-    this(maxSize, row, column, local);
+    this(maxSize, row, column, local, initialVal, RouteSetPolicy.IMMEDIATE);
+  }
+
+  /**
+   * A set that starts with {@code initialVal} and replaces its entries by {@code policy}.
+   */
+  public RouteSet(int maxSize, int row, int column, PastryNode local, NodeHandle initialVal, RouteSetPolicy policy) {
+    this(maxSize, row, column, local, policy);
+    insertedAtMillis[theSize] = nowMillis();
     nodes[theSize++] = initialVal;
     closest = 0;
   }
 
   public RouteSet(int maxSize, int row, int column, PastryNode local) {
+    this(maxSize, row, column, local, RouteSetPolicy.IMMEDIATE);
+  }
+
+  /**
+   * An empty set that replaces its entries by {@code policy}.
+   */
+  public RouteSet(int maxSize, int row, int column, PastryNode local, RouteSetPolicy policy) {
     this.localNode = local;
+    this.policy = policy;
     nodes = new NodeHandle[maxSize];
+    insertedAtMillis = new long[maxSize];
     theSize = 0;
     closest = -1;
     this.row = row;
     this.col = column;
+  }
+
+  /** The local time, or 0 when the policy keeps no tenure (then a set may also have no local node). */
+  private long nowMillis() {
+    if (policy.minTenureMillis() == 0) return 0;
+    return localNode.getEnvironment().getTimeSource().currentTimeMillis();
+  }
+
+  /** Whether the entry at {@code index} has been in the set long enough to be replaced by a live newcomer. */
+  private boolean isTenured(int index, long nowMillis) {
+    return policy.minTenureMillis() == 0 || nowMillis - insertedAtMillis[index] >= policy.minTenureMillis();
   }
 
   @Override
@@ -111,9 +145,10 @@ public class RouteSet implements PastryNodeHandleSet,
   }
 
   /**
-   * Puts a node into the set. The insertion succeeds either if the set is below
-   * is maximal size or if the handle is closer than the most distant member in
-   * the set.
+   * Puts a node into the set. The insertion succeeds if the set is below its
+   * maximal size, if an entry is dead, or if the handle is closer, by the policy's
+   * margin, than the most distant member that has been in the set for the
+   * policy's tenure.
    *
    * @param handle the handle to put.
    *
@@ -121,6 +156,7 @@ public class RouteSet implements PastryNodeHandleSet,
    */
   public boolean put(NodeHandle handle) {
     if (handle.getLiveness() >= NodeHandle.LIVENESS_DEAD) return false;
+    long nowMillis = nowMillis();
     int worstIndex = -1;
     int worstProximity = Integer.MIN_VALUE;
 
@@ -140,11 +176,16 @@ public class RouteSet implements PastryNodeHandleSet,
 
         // insert new handle
         nodes[i] = handle;
+        insertedAtMillis[i] = nowMillis;
 
         notifyTable(handle, true);
         handle.addNodeHandleListener(this);
         return true;
       }
+
+      // a live entry younger than the tenure is not replaced
+      if (!isTenured(i, nowMillis))
+        continue;
 
       // find entry with worst proximity
       int proximity = localNode.proximity(nodes[i]);
@@ -155,6 +196,7 @@ public class RouteSet implements PastryNodeHandleSet,
     }
 
     if (theSize < nodes.length) {
+      insertedAtMillis[theSize] = nowMillis;
       nodes[theSize++] = handle;
 
       notifyTable(handle, true);
@@ -172,7 +214,7 @@ public class RouteSet implements PastryNodeHandleSet,
         handle.addNodeHandleListener(this);
 
         return false;
-      } else if (localNode.proximity(handle) < worstProximity) {
+      } else if (worstIndex >= 0 && policy.isCloserByMargin(localNode.proximity(handle), worstProximity)) {
         // remove handle with worst proximity
         notifyTable(nodes[worstIndex], false);
 
@@ -181,6 +223,7 @@ public class RouteSet implements PastryNodeHandleSet,
 
         // insert new handle
         nodes[worstIndex] = handle;
+        insertedAtMillis[worstIndex] = nowMillis;
 
         notifyTable(handle, true);
         handle.addNodeHandleListener(this);
@@ -223,6 +266,7 @@ public class RouteSet implements PastryNodeHandleSet,
         NodeHandle handle = nodes[i];
 
         nodes[i] = nodes[--theSize];
+        insertedAtMillis[i] = insertedAtMillis[theSize];
 
         notifyTable(handle, false);
 
@@ -249,6 +293,7 @@ public class RouteSet implements PastryNodeHandleSet,
         NodeHandle handle = nodes[i];
 
         nodes[i] = nodes[--theSize];
+        insertedAtMillis[i] = insertedAtMillis[theSize];
 
         notifyTable(handle, false);
 
@@ -496,6 +541,9 @@ public class RouteSet implements PastryNodeHandleSet,
     for (int i = 0; i < theSize; i++) {
       nodes[i] = nodeHandleFactory.readNodeHandle(buf);
     }
+    // a set off the wire is a container of handles; the local table puts them into sets of its own
+    policy = RouteSetPolicy.IMMEDIATE;
+    insertedAtMillis = new long[maxSize];
     row = -1;
     col = -1;
   }
