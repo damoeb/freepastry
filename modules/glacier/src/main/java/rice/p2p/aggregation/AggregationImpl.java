@@ -381,7 +381,7 @@ public class AggregationImpl implements ExpiringPast, VersioningPast, Aggregatio
 
   @Override
   public void lookupHandles(final Id id, final long version, final int max, final Continuation<? super PastContentHandle[], Exception> command) {
-    ((VersioningPast)aggregateStore).lookupHandles(id, version, max, command);
+    Futures.forward(((VersioningPast)aggregateStore).lookupHandles(id, version, max), command);
   }
 
   public void lookupHandle(final Id id, final NodeHandle handle, final Continuation<? super PastContentHandle, Exception> command) {

@@ -139,7 +139,7 @@ final class ObjectRetriever {
       return;
     }
 
-    versioningPast.lookup(id, version, new Continuation<PastContent, Exception>() {
+    Futures.forward(versioningPast.lookup(id, version), new Continuation<PastContent, Exception>() {
       @Override
       public void receiveResult(PastContent result) {
         if (result != null) {
@@ -174,7 +174,7 @@ final class ObjectRetriever {
       return;
     }
 
-    versioningPast.lookup(id, version, new Continuation<PastContent, Exception>() {
+    Futures.forward(versioningPast.lookup(id, version), new Continuation<PastContent, Exception>() {
       @Override
       public void receiveResult(PastContent result) {
         if (result != null) {

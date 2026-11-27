@@ -135,7 +135,7 @@ final class ObjectRefresher {
     }
 
     if (objectStore instanceof VersioningPast versioningPast) {
-      versioningPast.refresh(ids, versions, expirations, new Continuation<Object[], Exception>() {
+      Futures.forward(versioningPast.refresh(ids, versions, expirations).thenApply(RefreshOutcomes::toArray), new Continuation<Object[], Exception>() {
         @Override
         public void receiveResult(Object[] results) {
           if (results != null) {

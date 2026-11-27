@@ -18,7 +18,6 @@ import rice.p2p.glacier.VersionKeyFactory;
 import rice.p2p.glacier.v2.GlacierDeliveryTest.Delivery;
 import rice.p2p.multiring.MultiringIdFactory;
 import rice.p2p.multiring.MultiringNode;
-import rice.p2p.past.PastContent;
 import rice.persistence.CachedStorage;
 import rice.persistence.CachedStorageImpl;
 import rice.persistence.MemoryStorage;
@@ -72,9 +71,9 @@ class AggregationDeliveryTest {
     Delivery inserted = deliver(env, () -> aggregation.insert(stored, inOneHour()));
     Delivery found = deliver(env, () -> aggregation.lookup(stored.getId()));
     Delivery flushed = deliver(env, () -> Futures.<Boolean>call(continuation -> aggregation.flush(continuation)));
-    Delivery foundInAggregate = deliver(env, () -> Futures.<PastContent>call(continuation -> aggregation.lookup(stored.getId(), 0, continuation)));
+    Delivery foundInAggregate = deliver(env, () -> aggregation.lookup(stored.getId(), 0L));
     Delivery refreshed = deliver(env, () -> aggregation.refresh(new Id[] {stored.getId()}, new long[] {inOneHour() + 1000}));
-    Delivery versionRefreshed = deliver(env, () -> Futures.<Object[]>call(continuation -> aggregation.refresh(new Id[] {stored.getId()}, new long[] {0}, new long[] {inOneHour() + 2000}, continuation)));
+    Delivery versionRefreshed = deliver(env, () -> aggregation.refresh(new Id[] {stored.getId()}, new long[] {0}, new long[] {inOneHour() + 2000}));
 
     assertEquals(new Delivery(true, true), new Delivery(((Boolean[]) inserted.outcome())[0], inserted.isOnSelector()));
     assertTrue(found.isOnSelector());
@@ -83,7 +82,7 @@ class AggregationDeliveryTest {
     assertTrue(foundInAggregate.isOnSelector());
     assertArrayEquals(stored.getPayload(), ((DebugContent) foundInAggregate.outcome()).getPayload());
     assertEquals(new Delivery(List.of(new Outcome.Success<Boolean>(true)), true), refreshed);
-    assertEquals(new Delivery(List.of(true), true), new Delivery(List.of((Object[]) versionRefreshed.outcome()), versionRefreshed.isOnSelector()));
+    assertEquals(new Delivery(List.of(new Outcome.Success<Boolean>(true)), true), versionRefreshed);
   }
 
   @Test

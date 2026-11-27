@@ -4,6 +4,7 @@ import java.lang.reflect.Proxy;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -11,6 +12,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.slf4j.LoggerFactory;
 import rice.Continuation;
+import rice.Outcome;
 import rice.environment.Environment;
 import rice.p2p.commonapi.Id;
 import rice.p2p.glacier.VersioningPast;
@@ -52,9 +54,7 @@ class ObjectRefresherTest {
     }, new Id[] {}));
     Past objectStore = (Past) Proxy.newProxyInstance(VersioningPast.class.getClassLoader(), new Class<?>[] {Past.class, VersioningPast.class}, (proxy, method, args) -> {
       if (method.getName().equals("refresh")) {
-        @SuppressWarnings("unchecked")
-        Continuation<Object[], Exception> command = (Continuation<Object[], Exception>) args[3];
-        command.receiveResult(new Object[] {true});
+        return CompletableFuture.completedFuture(List.of(new Outcome.Success<Boolean>(true)));
       }
       return null;
     });

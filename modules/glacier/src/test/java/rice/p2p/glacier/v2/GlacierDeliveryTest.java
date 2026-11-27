@@ -21,7 +21,6 @@ import rice.p2p.glacier.FragmentKeyFactory;
 import rice.p2p.glacier.GlacierException;
 import rice.p2p.multiring.MultiringIdFactory;
 import rice.p2p.multiring.MultiringNode;
-import rice.p2p.past.PastContent;
 import rice.p2p.past.PastContentHandle;
 import rice.pastry.PastryNode;
 import rice.pastry.commonapi.PastryIdFactory;
@@ -141,15 +140,15 @@ class GlacierDeliveryTest {
     DebugContent stored = content("versioned", 3);
     deliver(env, () -> glacier.insert(stored, inOneHour()));
 
-    Delivery found = deliver(env, () -> Futures.<PastContent>call(continuation -> glacier.lookup(stored.getId(), 3, continuation)));
-    Delivery handles = deliver(env, () -> Futures.<PastContentHandle[]>call(continuation -> glacier.lookupHandles(stored.getId(), 3, 1, continuation)));
-    Delivery refreshed = deliver(env, () -> Futures.<Object[]>call(continuation -> glacier.refresh(new Id[] {stored.getId()}, new long[] {3}, new long[] {inOneHour() + 1000}, continuation)));
+    Delivery found = deliver(env, () -> glacier.lookup(stored.getId(), 3L));
+    Delivery handles = deliver(env, () -> glacier.lookupHandles(stored.getId(), 3L, 1));
+    Delivery refreshed = deliver(env, () -> glacier.refresh(new Id[] {stored.getId()}, new long[] {3}, new long[] {inOneHour() + 1000}));
 
     assertTrue(found.isOnSelector());
     assertArrayEquals(stored.getPayload(), ((DebugContent) found.outcome()).getPayload());
     assertTrue(handles.isOnSelector());
     assertInstanceOf(GlacierContentHandle.class, ((PastContentHandle[]) handles.outcome())[0]);
-    assertEquals(new Delivery(List.of(true), true), new Delivery(List.of((Object[]) refreshed.outcome()), refreshed.isOnSelector()));
+    assertEquals(new Delivery(List.of(new Outcome.Success<Boolean>(true)), true), refreshed);
   }
 
   @Test

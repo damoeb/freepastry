@@ -44,6 +44,7 @@ import java.util.concurrent.CompletableFuture;
 
 import org.slf4j.Logger;
 import rice.Continuation;
+import rice.Futures;
 import rice.environment.Environment;
 import rice.p2p.commonapi.Id;
 import rice.p2p.commonapi.IdFactory;
@@ -261,7 +262,7 @@ final class AggregationDebugCommands {
       long version = Long.parseLong(versionKeyParts[1]);
 
       final CompletableFuture<String> reply = new CompletableFuture<String>();
-      aggregation.lookup(key, version, AggregationDebugCommands.<PastContent>reportTo(reply));
+      Futures.forward(aggregation.lookup(key, version), AggregationDebugCommands.<PastContent>reportTo(reply));
 
       return "vlookup("+key+"v"+version+")="+awaitDebugResult(reply);
     }
