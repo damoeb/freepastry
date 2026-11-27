@@ -36,13 +36,20 @@ advised of the possibility of such damage.
 *******************************************************************************/
 package rice.pastry.standard;
 
+import static rice.environment.params.ConfigChecks.requireNonNegative;
+
 import java.io.IOException;
+import java.util.ArrayDeque;
+import java.util.Deque;
+import java.util.LinkedHashMap;
+import java.util.Map;
 
 import org.jspecify.annotations.Nullable;
 import org.slf4j.event.Level;
 import rice.environment.Environment;
 import rice.p2p.commonapi.rawserialization.InputBuffer;
 import rice.p2p.commonapi.rawserialization.MessageDeserializer;
+import rice.pastry.Id;
 import rice.pastry.NodeHandle;
 import rice.pastry.PastryNode;
 import rice.pastry.client.PastryAppl;
@@ -69,7 +76,33 @@ import rice.pastry.routing.RoutingTable;
  */
 
 public class StandardRouteSetProtocol extends PastryAppl implements RouteSetProtocol {
+  /** how long a route row request of this node waits for its answer; a later row from that peer is unsolicited */
+  static final long ROW_ANSWER_TIMEOUT_MILLIS = 60_000;
+
+  /** peers and candidates the unsolicited-row rule remembers; the least recently used one is forgotten beyond */
+  static final int MAX_REMEMBERED_PEERS = 1024;
+
   private final int maxTrials;
+
+  /**
+   * The unsolicited-row rule (design 2a), on in hardened routing: a route row this node never asked for is taken in at
+   * most once per {@code pastry_rt_unsolicited_row_interval_millis} per sender, and puts only its sender directly
+   * (the connection's peer) and handles for empty slots (the hole repair the row is for); every other handle becomes a
+   * candidate that needs a second, independent source (another peer's row) before it enters the table.
+   */
+  private final boolean isCheckingUnsolicitedRows;
+
+  /** {@code pastry_rt_unsolicited_row_interval_millis} */
+  private final long unsolicitedRowIntervalMillis;
+
+  /** when this node sent the route row requests not yet answered, per peer (selector thread only) */
+  private final Map<Id, Deque<Long>> pendingRequestMillis = lruMap();
+
+  /** when this node last took in an unsolicited row, per sender (selector thread only) */
+  private final Map<Id, Long> lastUnsolicitedRowMillis = lruMap();
+
+  /** handles named by one unsolicited row: candidate id to the id of the peer that named it (selector thread only) */
+  private final Map<Id, Id> candidateSources = lruMap();
 
   private RoutingTable routeTable;
 
@@ -107,10 +140,32 @@ public class StandardRouteSetProtocol extends PastryAppl implements RouteSetProt
   }
 
   public StandardRouteSetProtocol(PastryNode localNode, RoutingTable routingTable, MessageDeserializer deserializer) {
+    this(localNode, routingTable, deserializer, false);
+  }
+
+  /**
+   * @param isCheckingUnsolicitedRows whether the unsolicited-row rule applies (hardened routing, design 2a)
+   */
+  public StandardRouteSetProtocol(PastryNode localNode, RoutingTable routingTable,
+      @Nullable MessageDeserializer deserializer, boolean isCheckingUnsolicitedRows) {
     super(localNode, null, RouteProtocolAddress.getCode(),  deserializer == null ? new SRSPDeserializer(localNode) : deserializer);
     this.environmet = localNode.getEnvironment();
     maxTrials = (1 << routingTable.baseBitLength()) / 2;
     routeTable = routingTable;
+    this.isCheckingUnsolicitedRows = isCheckingUnsolicitedRows;
+    this.unsolicitedRowIntervalMillis = isCheckingUnsolicitedRows
+        ? requireNonNegative("pastry_rt_unsolicited_row_interval_millis",
+            localNode.getEnvironment().getParameters().getLong("pastry_rt_unsolicited_row_interval_millis"))
+        : 0;
+  }
+
+  private static <K, V> Map<K, V> lruMap() {
+    return new LinkedHashMap<>(16, 0.75f, true) {
+      @Override
+      protected boolean removeEldestEntry(Map.Entry<K, V> eldest) {
+        return size() > MAX_REMEMBERED_PEERS;
+      }
+    };
   }
 
   /**
@@ -130,6 +185,13 @@ public class StandardRouteSetProtocol extends PastryAppl implements RouteSetProt
       case BroadcastRouteRow broadcastRouteRow -> {
         if (logger.isTraceEnabled()) logger.trace("Received "+broadcastRouteRow.toStringFull());
         if (!isWithinBudget(broadcastRouteRow.getSender(), false)) {
+          return;
+        }
+
+        NodeHandle sender = broadcastRouteRow.getSender();
+        if (isCheckingUnsolicitedRows && sender != null && !sender.equals(thePastryNode.getLocalHandle())
+            && !isAnswerToRequest(sender)) {
+          takeInUnsolicitedRow(sender, broadcastRouteRow.getRow());
           return;
         }
 
@@ -173,6 +235,56 @@ public class StandardRouteSetProtocol extends PastryAppl implements RouteSetProt
       }
     }
 
+  }
+
+  /** Whether a row from {@code sender} answers a route row request of this node, which it then counts as answered. */
+  private boolean isAnswerToRequest(NodeHandle sender) {
+    Deque<Long> pending = pendingRequestMillis.get(sender.getNodeId());
+    if (pending == null) return false;
+    long nowMillis = thePastryNode.getEnvironment().getTimeSource().currentTimeMillis();
+    while (!pending.isEmpty() && nowMillis - pending.peekFirst() > ROW_ANSWER_TIMEOUT_MILLIS) pending.pollFirst();
+    boolean isAnswer = pending.pollFirst() != null;
+    if (pending.isEmpty()) pendingRequestMillis.remove(sender.getNodeId());
+    return isAnswer;
+  }
+
+  private void rememberRequest(NodeHandle peer) {
+    pendingRequestMillis.computeIfAbsent(peer.getNodeId(), id -> new ArrayDeque<>())
+        .addLast(thePastryNode.getEnvironment().getTimeSource().currentTimeMillis());
+  }
+
+  /** The unsolicited-row rule, see {@link #isCheckingUnsolicitedRows}. */
+  private void takeInUnsolicitedRow(NodeHandle sender, RouteSet[] row) {
+    long nowMillis = thePastryNode.getEnvironment().getTimeSource().currentTimeMillis();
+    Long lastMillis = lastUnsolicitedRowMillis.get(sender.getNodeId());
+    if (lastMillis != null && nowMillis - lastMillis < unsolicitedRowIntervalMillis) {
+      logger.debug("Ignoring an unsolicited route row from {}, it sent one {} ms ago", sender, nowMillis - lastMillis);
+      return;
+    }
+    lastUnsolicitedRowMillis.put(sender.getNodeId(), nowMillis);
+
+    if (sender.getLiveness() < NodeHandle.LIVENESS_DEAD) routeTable.put(sender);
+    for (RouteSet routeSet : row) {
+      for (int j = 0; routeSet != null && j < routeSet.size(); j++) {
+        NodeHandle handle = routeSet.get(j);
+        if (handle.getLiveness() >= NodeHandle.LIVENESS_DEAD || handle.equals(sender)) continue;
+        Id id = handle.getNodeId();
+        RouteSet slot = routeTable.getBestEntry(id);
+        if (slot == null || slot.isEmpty()) {
+          // a hole: what the patch is for
+          routeTable.put(handle);
+          continue;
+        }
+        if (slot.getIndex(id) >= 0) continue;
+        Id firstSource = candidateSources.get(id);
+        if (firstSource == null) {
+          candidateSources.put(id, sender.getNodeId());
+        } else if (!firstSource.equals(sender.getNodeId())) {
+          candidateSources.remove(id);
+          routeTable.put(handle);
+        }
+      }
+    }
   }
 
   /**
@@ -236,6 +348,7 @@ public class StandardRouteSetProtocol extends PastryAppl implements RouteSetProt
 
           if (logger.isDebugEnabled()) logger.debug("swapping with "+(i+1)+"/"+routeTable.numRows()+" "+(j+1)+"/"+maxTrials+":"+nodeHandle);
           thePastryNode.send(nodeHandle,broadcastRouteRow,null,options);
+          if (isCheckingUnsolicitedRows) rememberRequest(nodeHandle);
           thePastryNode.send(nodeHandle,requestRouteRow,null,options);
           break;
         }

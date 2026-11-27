@@ -37,7 +37,16 @@ public record Scenario(
     long attackWindowMillis,
     long lookupDeadlineMillis,
     long recoveryBucketMillis,
-    boolean isByteEstimateEnabled) {
+    boolean isByteEstimateEnabled,
+    Routing routing) {
+
+  /** How the nodes route: as a certified node (the default, hardened, design 2a), or as a plain-mode node. */
+  public enum Routing {
+    /** {@code pastry_rtMax_certified} handles per slot and hardened routing, as {@code CertifiedSocketPastryNodeFactory} */
+    CERTIFIED,
+    /** the plain-mode defaults: one handle per slot, PNS without hysteresis (the P0 baseline) */
+    PLAIN
+  }
 
   public Scenario {
     behaviours = List.copyOf(behaviours);
@@ -84,7 +93,7 @@ public record Scenario(
   /** Identifies the cell of the matrix, without the seed. */
   public String cellLabel() {
     return "N=" + nodeCount + " f=" + maliciousFraction + " " + behaviourLabel() + " " + placement + " churn="
-        + churnLabel() + (hasDomainOutageAtAttackStart ? " outage" : "");
+        + churnLabel() + (hasDomainOutageAtAttackStart ? " outage" : "") + (routing == Routing.PLAIN ? " routing=plain" : "");
   }
 
   /** Mutable builder with the defaults of the baseline matrix. */
@@ -107,6 +116,7 @@ public record Scenario(
     private long lookupDeadlineMillis = 30_000;
     private long recoveryBucketMillis = 30_000;
     private boolean isByteEstimateEnabled;
+    private Routing routing = Routing.CERTIFIED;
 
     Builder() {}
 
@@ -129,6 +139,7 @@ public record Scenario(
       lookupDeadlineMillis = scenario.lookupDeadlineMillis;
       recoveryBucketMillis = scenario.recoveryBucketMillis;
       isByteEstimateEnabled = scenario.isByteEstimateEnabled;
+      routing = scenario.routing;
     }
 
     public Builder seed(long value) {
@@ -228,12 +239,17 @@ public record Scenario(
       return this;
     }
 
+    public Builder routing(Routing value) {
+      routing = value;
+      return this;
+    }
+
     public Scenario build() {
       int lateJoins = lateJoinCount >= 0 ? lateJoinCount : Math.max(5, nodeCount / 20);
       return new Scenario(seed, nodeCount, maliciousFraction, placement, behaviours, churn, domainCount,
           domainRadiusFraction, hasDomainOutageAtAttackStart, lookupsPerSecond, lateJoins, joinIntervalMillis,
           stabiliseMillis, preAttackWindowMillis, attackWindowMillis, lookupDeadlineMillis, recoveryBucketMillis,
-          isByteEstimateEnabled);
+          isByteEstimateEnabled, routing);
     }
   }
 }

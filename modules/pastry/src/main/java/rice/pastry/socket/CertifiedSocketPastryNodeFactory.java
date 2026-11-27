@@ -1,5 +1,7 @@
 package rice.pastry.socket;
 
+import static rice.environment.params.ConfigChecks.requirePositive;
+
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.security.GeneralSecurityException;
@@ -23,6 +25,8 @@ import org.mpisws.p2p.transport.util.OptionsFactory;
 import org.mpisws.p2p.transport.wire.WireTransportLayer;
 import rice.environment.Environment;
 import rice.environment.params.Parameters;
+import rice.environment.random.RandomSource;
+import rice.environment.random.SecureRandomSource;
 import rice.pastry.NodeHandle;
 import rice.pastry.PastryNode;
 import rice.pastry.standard.CertifiedNodeIdFactory;
@@ -68,6 +72,9 @@ public class CertifiedSocketPastryNodeFactory extends SocketPastryNodeFactory {
 
   private final CertifiedIdBindStrategy bindStrategy = new CertifiedIdBindStrategy();
 
+  /** the random source of every node's randomized next hop: an observer must not predict it */
+  private final RandomSource routingRandom = new SecureRandomSource();
+
   /** addresses with a verification connection under way, so one is opened at a time per address (selector thread only) */
   private final Set<Object> probedAddresses = new HashSet<>();
 
@@ -101,6 +108,24 @@ public class CertifiedSocketPastryNodeFactory extends SocketPastryNodeFactory {
     trust.load(null, null);
     trust.setCertificateEntry(NodeIdCertificate.CA_CERT_ALIAS, store.getCertificate(NodeIdCertificate.CA_CERT_ALIAS));
     return trust;
+  }
+
+  /** Certified mode always hardens routing (design 2a): slot capture is what matters here. */
+  @Override
+  protected boolean isRoutingHardened() {
+    return true;
+  }
+
+  /** {@code pastry_rtMax_certified} handles per slot (3 by default, open question Q1 (b)); plain mode keeps {@code pastry_rtMax}. */
+  @Override
+  protected int getRouteSetCapacity() {
+    return requirePositive("pastry_rtMax_certified", environment.getParameters().getInt("pastry_rtMax_certified"));
+  }
+
+  /** A {@code SecureRandom}-backed source: {@code java.util.Random} can be predicted from its outputs. */
+  @Override
+  protected RandomSource getRoutingRandomSource(PastryNode pn) {
+    return routingRandom;
   }
 
   /** @return the bind strategy, which tells which ids are authenticated */

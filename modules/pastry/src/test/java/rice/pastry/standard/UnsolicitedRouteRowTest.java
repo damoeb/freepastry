@@ -1,11 +1,11 @@
 package rice.pastry.standard;
 
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import rice.environment.Environment;
@@ -22,8 +22,8 @@ import rice.pastry.routing.RouteSet;
 import rice.selector.TimerTask;
 
 /**
- * A route row that the victim never asked for (design 2a, "unsolicited rows"): today the victim puts every live
- * handle of it into its routing table. The ids are chosen so that the victim's table has one entry (the occupant) in
+ * A route row that the victim never asked for (design 2a, "unsolicited rows"): in plain mode the victim puts every live
+ * handle of it into its routing table; with hardened routing only the sender and handles for empty slots. The ids are chosen so that the victim's table has one entry (the occupant) in
  * the slot of the pushed handle and none in the slot of the hole filler.
  */
 class UnsolicitedRouteRowTest {
@@ -34,18 +34,21 @@ class UnsolicitedRouteRowTest {
   private Environment env;
   private PastryNode victim;
   private PastryNode pusher;
+  private PastryNode secondPusher;
   private PastryNode occupant;
   private PastryNode pushed;
   private PastryNode holeFiller;
 
-  @BeforeEach
-  void setUp() throws Exception {
+  /** Builds the nodes; with {@code isHardened} as hardened routing turns the unsolicited-row rule on. */
+  private void start(boolean isHardened) throws Exception {
     env = Environment.directEnvironment(1);
     env.getParameters().setInt("pastry_rtMax", SLOT_CAPACITY);
+    env.getParameters().setBoolean("pastry_routing_hardened", isHardened);
     DirectPastryNodeFactory factory = new DirectPastryNodeFactory(new RandomNodeIdFactory(env),
         new EuclideanNetwork<DirectNodeHandle, RawMessage>(env), env);
     victim = factory.newNode(Id.build("0"));
     pusher = factory.newNode(Id.build("41"));
+    secondPusher = factory.newNode(Id.build("61"));
     occupant = factory.newNode(Id.build("81"));
     pushed = factory.newNode(Id.build("82"));
     holeFiller = factory.newNode(Id.build("C1"));
@@ -63,7 +66,7 @@ class UnsolicitedRouteRowTest {
 
   @AfterEach
   void tearDown() {
-    env.destroy();
+    if (env != null) env.destroy();
   }
 
   private void onSelector(Runnable action) throws Exception {
@@ -105,13 +108,39 @@ class UnsolicitedRouteRowTest {
   }
 
   @Test
-  @DisplayName("gap: a route row nobody asked for puts every live handle into the victim's table")
-  void unsolicitedRowPutsEveryHandle() throws Exception {
+  @DisplayName("plain mode: a route row nobody asked for puts every live handle into the victim's table")
+  void plainUnsolicitedRowPutsEveryHandle() throws Exception {
+    start(false);
     push(pusher);
 
     assertTrue(isInVictimsTable(pusher), "the sender");
     assertTrue(isInVictimsTable(holeFiller), "a handle for an empty slot");
     assertTrue(isInVictimsTable(pushed), "a handle for a slot that has an entry");
     assertTrue(isInVictimsTable(occupant), "the entry stays");
+  }
+
+  @Test
+  @DisplayName("hardened: an unsolicited row puts its sender and fills holes; a handle for an occupied slot needs a second sender")
+  void unsolicitedRowNeedsSecondSource() throws Exception {
+    start(true);
+    push(pusher);
+
+    assertTrue(isInVictimsTable(pusher), "the sender");
+    assertTrue(isInVictimsTable(holeFiller), "a handle for an empty slot");
+    assertFalse(isInVictimsTable(pushed), "a handle for a slot that has an entry is a candidate only");
+    assertTrue(isInVictimsTable(occupant), "the entry stays");
+
+    push(secondPusher);
+    assertTrue(isInVictimsTable(pushed), "a second, independent sender names it");
+  }
+
+  @Test
+  @DisplayName("hardened: the same sender naming a candidate again does not confirm it")
+  void sameSenderDoesNotConfirm() throws Exception {
+    start(true);
+    push(pusher);
+    push(pusher);
+
+    assertFalse(isInVictimsTable(pushed));
   }
 }

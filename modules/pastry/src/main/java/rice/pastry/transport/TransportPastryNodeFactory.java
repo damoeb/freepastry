@@ -39,6 +39,7 @@ package rice.pastry.transport;
 import java.io.IOException;
 
 import rice.environment.Environment;
+import rice.environment.random.RandomSource;
 import rice.pastry.NodeHandle;
 import rice.pastry.NodeHandleFactory;
 import rice.pastry.PastryNode;
@@ -50,6 +51,7 @@ import rice.pastry.leafset.LeafSet;
 import rice.pastry.leafset.LeafSetProtocol;
 import rice.pastry.messaging.MessageDispatch;
 import rice.pastry.pns.ProximityNeighborSelectionApplication;
+import rice.pastry.routing.RouteSetPolicy;
 import rice.pastry.routing.RouteSetProtocol;
 import rice.pastry.routing.RouterStrategy;
 import rice.pastry.routing.RoutingTable;
@@ -57,6 +59,7 @@ import rice.pastry.standard.ConsistentJoinConfig;
 import rice.pastry.standard.ConsistentJoinProtocol;
 import rice.pastry.standard.PeriodicLeafSetProtocol;
 import rice.pastry.standard.ProximityNeighborSelector;
+import rice.pastry.standard.RandomizedRouterStrategy;
 import rice.pastry.standard.RapidRerouter;
 import rice.pastry.standard.StandardRouteSetProtocol;
 import rice.pastry.standard.StandardRouter;
@@ -97,8 +100,8 @@ public abstract class TransportPastryNodeFactory extends PastryNodeFactory {
     TransportLayerDeserializer deserializer = getTransportLayerDeserializer(handleFactory,pn);
 
     MessageDispatch msgDisp = new MessageDispatch(pn, deserializer);
-    RoutingTable routeTable = new RoutingTable(localhandle, rtMax, rtBase,
-        pn);
+    RoutingTable routeTable = new RoutingTable(localhandle, getRouteSetCapacity(), rtBase,
+        pn, getRouteSetPolicy(pn));
     LeafSet leafSet = new LeafSet(localhandle, lSetSize, routeTable);
     StandardRouter router = getRouter(pn, msgDisp, getRouterStrategy(pn));
     pn.setElements(localhandle, msgDisp, leafSet, routeTable, router);
@@ -126,8 +129,43 @@ public abstract class TransportPastryNodeFactory extends PastryNodeFactory {
     return new RapidRerouter(pn, msgDisp, strategy);
   }
 
+  /**
+   * The next-hop strategy of a new node: with hardened routing a {@link RandomizedRouterStrategy} that draws from
+   * {@link #getRoutingRandomSource}; otherwise null, the router's default.
+   */
   protected RouterStrategy getRouterStrategy(PastryNode pn) {
+    if (isRoutingHardened()) {
+      return new RandomizedRouterStrategy(pn, getRoutingRandomSource(pn),
+          pn.getEnvironment().getParameters().getDouble("pastry_route_random_rtt_factor"));
+    }
     return null; // use the default one
+  }
+
+  /**
+   * Whether this factory's nodes harden their routing (design 2a): random near-best next hop, replacement hysteresis
+   * in the routing table ({@link RouteSetPolicy}), and the unsolicited-row rule of {@link StandardRouteSetProtocol}.
+   * {@code pastry_routing_hardened}, off by default in plain mode; the certified factory always hardens.
+   */
+  protected boolean isRoutingHardened() {
+    return environment.getParameters().getBoolean("pastry_routing_hardened");
+  }
+
+  /** The handles kept per routing-table slot: {@code pastry_rtMax}. */
+  protected int getRouteSetCapacity() {
+    return rtMax;
+  }
+
+  /** When a full routing-table slot replaces a live entry: by the parameters with hardened routing, at once otherwise. */
+  protected RouteSetPolicy getRouteSetPolicy(PastryNode pn) {
+    return isRoutingHardened() ? RouteSetPolicy.fromParameters(pn.getEnvironment().getParameters()) : RouteSetPolicy.IMMEDIATE;
+  }
+
+  /**
+   * The random source of the randomized next hop: the environment's, which the simulator seeds. The certified factory
+   * returns a {@code SecureRandom}-backed one, which an observer cannot predict.
+   */
+  protected RandomSource getRoutingRandomSource(PastryNode pn) {
+    return pn.getEnvironment().getRandomSource();
   }
 
   protected void registerApps(PastryNode pn, LeafSet leafSet, RoutingTable routeTable, NodeHandleAdapter nodeHandleAdapter, NodeHandleFactory<?> handleFactory) {
@@ -152,7 +190,7 @@ public abstract class TransportPastryNodeFactory extends PastryNodeFactory {
   }
 
   protected RouteSetProtocol getRouteSetProtocol(PastryNode pn, LeafSet leafSet, RoutingTable routeTable) {
-    StandardRouteSetProtocol rsProtocol = new StandardRouteSetProtocol(pn, routeTable);
+    StandardRouteSetProtocol rsProtocol = new StandardRouteSetProtocol(pn, routeTable, null, isRoutingHardened());
     rsProtocol.register();
     return rsProtocol;
   }

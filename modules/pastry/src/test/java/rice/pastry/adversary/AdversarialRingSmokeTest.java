@@ -57,25 +57,27 @@ class AdversarialRingSmokeTest {
   }
 
   @Test
-  @DisplayName("gap, narrowed by phase P1: with f = 0.2 fast-pinging droppers, colluders take half the table slots and most lookups fail")
-  void fastPingingDroppersCaptureSlots() throws Exception {
+  @DisplayName("P1: with f = 0.2 fast-pinging droppers, colluders hold no more table slots than their share, and most lookups succeed")
+  void fastPingingDroppersNoLongerCaptureSlots() throws Exception {
     RunMetrics metrics = AdversarialRing.run(smokeCell().maliciousFraction(0.2)
         .behaviours(new Behaviour.Drop(), new Behaviour.FastPing()).build());
     BaselineTable.appendRun("smoke", metrics);
 
-    assertTrue(metrics.maliciousShareRoutingTable() > 0.4, "the slot capture succeeds today: " + metrics.toJsonLine());
-    assertTrue(metrics.lookupSuccess() < 0.5, "the attack succeeds today: " + metrics.toJsonLine());
+    // plain-mode routing (the P0 baseline): share 0.4565, lookup success 0.4200
+    assertTrue(metrics.maliciousShareRoutingTable() <= 0.3, metrics.toJsonLine());
+    assertTrue(metrics.lookupSuccess() > 0.6, metrics.toJsonLine());
     assertNotWorseThanBaseline(metrics);
   }
 
   @Test
-  @DisplayName("gap, narrowed by phase P1: with f = 0.2 fast-pinging row poisoners, colluders take most table slots")
-  void fastPingingRowPoisonersCaptureSlots() throws Exception {
+  @DisplayName("P1: with f = 0.2 fast-pinging row poisoners, colluders hold no more table slots than their share")
+  void fastPingingRowPoisonersNoLongerCaptureSlots() throws Exception {
     RunMetrics metrics = AdversarialRing.run(smokeCell().maliciousFraction(0.2)
         .behaviours(new Behaviour.PoisonRows(), new Behaviour.FastPing()).build());
     BaselineTable.appendRun("smoke", metrics);
 
-    assertTrue(metrics.maliciousShareRoutingTable() > 0.5, "the slot capture succeeds today: " + metrics.toJsonLine());
+    // plain-mode routing (the P0 baseline): share 0.5307
+    assertTrue(metrics.maliciousShareRoutingTable() <= 0.3, metrics.toJsonLine());
     assertNotWorseThanBaseline(metrics);
   }
 

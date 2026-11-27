@@ -98,7 +98,7 @@ public final class AdversarialRing implements Colluders, HarnessApplication.List
 
   private AdversarialRing(Scenario scenario) {
     this.scenario = scenario;
-    this.environment = simulatorEnvironment(scenario.seed());
+    this.environment = simulatorEnvironment(scenario.seed(), scenario.routing());
     this.random = new SimpleRandomSource(scenario.seed() ^ HARNESS_SEED_SALT, environment.getLogManager(), "harness");
     this.leafSetHalf = environment.getParameters().getInt("pastry_lSetSize") / 2;
     this.domains = new FailureDomains(scenario.domainCount(),
@@ -111,10 +111,17 @@ public final class AdversarialRing implements Colluders, HarnessApplication.List
         this);
   }
 
-  /** A direct environment as {@link Environment#directEnvironment(int)}, with a fixed start time and seed. */
-  private static Environment simulatorEnvironment(long seed) {
+  /**
+   * A direct environment as {@link Environment#directEnvironment(int)}, with a fixed start time and seed, and the
+   * routing parameters of certified mode unless the scenario asks for plain mode.
+   */
+  private static Environment simulatorEnvironment(long seed, Scenario.Routing routing) {
     Parameters parameters = new SimpleParameters(Environment.defaultParamFileArray, null);
     parameters.setString("random_seed", Long.toString(seed));
+    if (routing == Scenario.Routing.CERTIFIED) {
+      parameters.setInt("pastry_rtMax", parameters.getInt("pastry_rtMax_certified"));
+      parameters.setBoolean("pastry_routing_hardened", true);
+    }
     parameters.setLong("direct_simulator_start_time", SIMULATED_START_MILLIS);
     DirectTimeSource timeSource = new DirectTimeSource(parameters);
     LogManager logManager = Environment.generateDefaultLogManager();

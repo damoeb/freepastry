@@ -8,7 +8,22 @@
 
 # max number of handles stored per routing table entry
 pastry_rtMax = 1
+# the same in certified mode (CertifiedSocketPastryNodeFactory), which always hardens its routing (see below)
+pastry_rtMax_certified = 3
 pastry_rtBaseBitLength = 4
+
+# hardened routing (secure design 2a): random near-best next hop, replacement hysteresis in the routing
+# table, the unsolicited-row rule; always on in certified mode, plain mode turns it on here
+pastry_routing_hardened = false
+# the next hop is drawn among the live entries of the best slot within this factor of the slot's median entry
+pastry_route_random_rtt_factor = 2.0
+# a full slot replaces a live entry only by a handle closer by this fraction, and only after the entry has
+# been in the slot this long; a dead entry is replaced at once
+pastry_rt_replace_margin = 0.2
+pastry_rt_min_tenure_millis = 600000
+# a route row nobody asked for is taken in at most once per sender in this time, and puts only its sender
+# and handles for empty slots; other handles need a second sender
+pastry_rt_unsolicited_row_interval_millis = 5000
 
 # leafset size
 pastry_lSetSize = 24
