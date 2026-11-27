@@ -949,7 +949,14 @@ public class PastryNode implements
 
   @Override
   public void messageReceived(NodeHandle i, RawMessage message, Map<String, Object> options) throws IOException {
-    receiveMessage((Message)message);
+    Message received = (Message) message;
+    if (received.getSender() == null) {
+      // the direct simulator hands over the sender's own object, which no deserializer saw; over sockets the
+      // deserializer has set the connection's peer already (the maintenance budgets and the unsolicited-row rule
+      // need it)
+      received.setSender(i);
+    }
+    receiveMessage(received);
   }
 
 
