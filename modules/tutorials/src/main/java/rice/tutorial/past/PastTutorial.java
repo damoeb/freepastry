@@ -46,7 +46,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 
-import rice.Continuation;
 import rice.Futures;
 import rice.environment.Environment;
 import rice.p2p.commonapi.Id;
@@ -165,25 +164,21 @@ public class PastTutorial {
       System.out.println("Inserting " + myContent + " at node "+randomPast.getLocalNodeHandle());
 
       // insert the data
-      Futures.forward(randomPast.insert(myContent), new Continuation<Boolean[], Exception>() {
-        // the result is an Array of Booleans for each insert
-        @Override
-        public void receiveResult(Boolean[] results) {
-          int numSuccessfulStores = 0;
-          for (int ctr = 0; ctr < results.length; ctr++) {
-            if (results[ctr].booleanValue())
-              numSuccessfulStores++;
-          }
-          System.out.println(myContent + " successfully stored at " +
-              numSuccessfulStores + " locations.");
-        }
-
-        @Override
-        public void receiveException(Exception result) {
+      // the future completes on the selector thread; the result is an Array of Booleans for each insert
+      Futures.reportUnhandled(randomPast.insert(myContent).whenComplete((results, failure) -> {
+        if (failure != null) {
           System.out.println("Error storing "+myContent);
-          result.printStackTrace();
+          Futures.unwrap(failure).printStackTrace();
+          return;
         }
-      });
+        int numSuccessfulStores = 0;
+        for (int i = 0; i < results.length; i++) {
+          if (results[i].booleanValue())
+            numSuccessfulStores++;
+        }
+        System.out.println(myContent + " successfully stored at " +
+            numSuccessfulStores + " locations.");
+      }), env);
     }
 
     // wait 5 seconds
@@ -200,18 +195,14 @@ public class PastTutorial {
       Past randomPast = (Past)apps.get(env.getRandomSource().nextInt(numNodes));
 
       System.out.println("Looking up " + lookupKey + " at node "+randomPast.getLocalNodeHandle());
-      Futures.forward(randomPast.lookup(lookupKey), new Continuation<PastContent, Exception>() {
-        @Override
-        public void receiveResult(PastContent result) {
+      Futures.reportUnhandled(randomPast.lookup(lookupKey).whenComplete((result, failure) -> {
+        if (failure != null) {
+          System.out.println("Error looking up "+lookupKey);
+          Futures.unwrap(failure).printStackTrace();
+        } else {
           System.out.println("Successfully looked up " + result + " for key "+lookupKey+".");
         }
-
-        @Override
-        public void receiveException(Exception result) {
-          System.out.println("Error looking up "+lookupKey);
-          result.printStackTrace();
-        }
-      });
+      }), env);
     }
 
     // wait 5 seconds
@@ -225,20 +216,15 @@ public class PastTutorial {
     Past randomPast = (Past)apps.get(env.getRandomSource().nextInt(numNodes));
 
     System.out.println("Looking up bogus key " + bogusKey + " at node "+randomPast.getLocalNodeHandle());
-    Futures.forward(randomPast.lookup(bogusKey), new Continuation<PastContent, Exception>() {
-      @Override
-      public void receiveResult(PastContent result) {
-        System.out.println("Successfully looked up " + result + " for key "+bogusKey+".  Notice that the result is null.");
-        env.destroy();
-      }
-
-      @Override
-      public void receiveException(Exception result) {
+    Futures.reportUnhandled(randomPast.lookup(bogusKey).whenComplete((result, failure) -> {
+      if (failure != null) {
         System.out.println("Error looking up "+bogusKey);
-        result.printStackTrace();
-        env.destroy();
+        Futures.unwrap(failure).printStackTrace();
+      } else {
+        System.out.println("Successfully looked up " + result + " for key "+bogusKey+".  Notice that the result is null.");
       }
-    });
+      env.destroy();
+    }), env);
   }
 
   /**

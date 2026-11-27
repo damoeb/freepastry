@@ -1,63 +1,34 @@
-/*******************************************************************************
-
-"FreePastry" Peer-to-Peer Application Development Substrate
-
-Copyright 2002-2007, Rice University. Copyright 2006-2007, Max Planck Institute
-for Software Systems.  All rights reserved.
-
-Redistribution and use in source and binary forms, with or without
-modification, are permitted provided that the following conditions are
-met:
-
-- Redistributions of source code must retain the above copyright
-notice, this list of conditions and the following disclaimer.
-
-- Redistributions in binary form must reproduce the above copyright
-notice, this list of conditions and the following disclaimer in the
-documentation and/or other materials provided with the distribution.
-
-- Neither the name of Rice  University (RICE), Max Planck Institute for Software
-Systems (MPI-SWS) nor the names of its contributors may be used to endorse or
-promote products derived from this software without specific prior written
-permission.
-
-This software is provided by RICE, MPI-SWS and the contributors on an "as is"
-basis, without any representations or warranties of any kind, express or implied
-including, but not limited to, representations or warranties of
-non-infringement, merchantability or fitness for a particular purpose. In no
-event shall RICE, MPI-SWS or contributors be liable for any direct, indirect,
-incidental, special, exemplary, or consequential damages (including, but not
-limited to, procurement of substitute goods or services; loss of use, data, or
-profits; or business interruption) however caused and on any theory of
-liability, whether in contract, strict liability, or tort (including negligence
-or otherwise) arising in any way out of the use of this software, even if
-advised of the possibility of such damage.
-
-*******************************************************************************/
 /*
  * Created on Jul 6, 2005
  */
 package rice.tutorial.lesson0a;
 
+import java.util.concurrent.CompletableFuture;
+
 import rice.Continuation;
 import rice.Futures;
-import rice.p2p.commonapi.Id;
-import rice.p2p.past.Past;
-import rice.p2p.past.PastContent;
+import rice.environment.Environment;
+import rice.pastry.NodeHandle;
+import rice.pastry.NodeHandleFetcher;
 
 /**
+ * Lesson 0.a, continued: the network APIs (pastry, transport, peerreview, filetransfer) still take a
+ * {@link Continuation}, which has {@code receiveResult} and {@code receiveException}, and return a
+ * {@code Cancellable}. {@link Futures#call} turns such a call into a future, so the rest of your code looks the same
+ * as for the data path; {@link Futures#forward} goes the other way.
+ *
  * @author Jeff Hoye
  */
 public class TestContinuation {
 
   public static void main(String[] args) {
-    Past past = null; // generated elsewhere
-    Id id = null; // generated elsewhere
+    Environment env = null; // generated elsewhere
+    NodeHandleFetcher fetcher = null; // generated elsewhere, such as a SocketPastryNodeFactory
+    Object bootAddress = null; // generated elsewhere
 
-    // create the continuation
-    Continuation<PastContent, Exception> command = new MyContinuation();
+    // the Continuation that Futures.call passes in completes the future, on the selector thread
+    CompletableFuture<NodeHandle> handle = Futures.call((Continuation<NodeHandle, Exception> continuation) -> fetcher.getNodeHandle(bootAddress, continuation));
 
-    // make the call with the continuation
-    Futures.forward(past.lookup(id), command);
+    Futures.reportUnhandled(handle.thenAccept(nodeHandle -> System.out.println("Received " + nodeHandle)), env);
   }
 }

@@ -38,6 +38,7 @@ package rice.tutorial.lookup;
 
 import java.io.IOException;
 import java.util.HashMap;
+import java.util.concurrent.CompletableFuture;
 
 
 import org.slf4j.Logger;
@@ -200,14 +201,20 @@ public class LookupService implements Application {
    *                the Id of interest
    * @param num
    *                the number of nodes to return
-   * @param cont
-   *                the continuation to return the result to
+   * @return completed on the selector thread with the replica set, or failed with a NodeLookupTimeoutException
    */
-  public void requestNodeHandles(final Id id, final int num, final Continuation<NodeHandleSet, Exception> cont) {
-    endpoint.getEnvironment().getSelectorManager().invoke(() -> sendMessageWithRetries(id, num, cont));
+  public CompletableFuture<NodeHandleSet> requestNodeHandles(final Id id, final int num) {
+    final CompletableFuture<NodeHandleSet> result = new CompletableFuture<NodeHandleSet>();
+    endpoint.getEnvironment().getSelectorManager().invoke(() -> sendMessageWithRetries(id, num, result));
+    return result;
   }
 
-  protected void sendMessageWithRetries(final Id id, final int num, final Continuation<NodeHandleSet, Exception> cont) {
+  /**
+   * Sends the query and retransmits it on each timeout, with a doubling timeout, until the total timeout. The
+   * pending table holds one Continuation per sequence number: the protocol's request bookkeeping, which completes
+   * the future handed out.
+   */
+  protected void sendMessageWithRetries(final Id id, final int num, final CompletableFuture<NodeHandleSet> cont) {
     final int sequenceNumber = seqno++;
     sendMessage(sequenceNumber, id, num, new Continuation<NodeHandleSet, Exception>() {
       long currentTimeout = firstTimeout; // how long our current timeout is
@@ -231,16 +238,16 @@ public class LookupService implements Application {
               sendMessage(sequenceNumber, id, num, this, timeout - totalWaitMillis);
             }
           } else {
-            cont.receiveException(exception);
+            cont.completeExceptionally(exception);
           }
         } else {
-          cont.receiveException(exception);
+          cont.completeExceptionally(exception);
         }
       }
 
       @Override
       public void receiveResult(NodeHandleSet result) {
-        cont.receiveResult(result);
+        cont.complete(result);
       }
     }, firstTimeout);
   }
@@ -277,27 +284,15 @@ public class LookupService implements Application {
    *
    * @param id
    *                the Id of interest
-   * @param cont
-   *                the continuation to return the result to
+   * @return completed on the selector thread with the handle, or failed with a NodeLookupTimeoutException
    */
-  public void requestNodeHandle(final Id id, final Continuation<NodeHandle, Exception> cont) {
-    endpoint.getEnvironment().getSelectorManager().invoke(() -> {
-      sendMessageWithRetries(id, 1, new Continuation<NodeHandleSet, Exception>() {
-        @Override
-        public void receiveException(Exception exception) {
-          cont.receiveException(exception);
-        }
-
-        @Override
-        public void receiveResult(NodeHandleSet result) {
-          if (result.size() != 1) {
-            // this really shouldn't happen
-            receiveException(new IndexOutOfBoundsException("Expected 1 result, got " + result.size()));
-          } else {
-            cont.receiveResult(result.getHandle(0));
-          }
-        }
-      });
+  public CompletableFuture<NodeHandle> requestNodeHandle(final Id id) {
+    return requestNodeHandles(id, 1).thenApply(result -> {
+      if (result.size() != 1) {
+        // this really shouldn't happen
+        throw new IndexOutOfBoundsException("Expected 1 result, got " + result.size());
+      }
+      return result.getHandle(0);
     });
   }
 

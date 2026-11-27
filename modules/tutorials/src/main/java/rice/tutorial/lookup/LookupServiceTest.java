@@ -42,9 +42,8 @@ import java.net.InetSocketAddress;
 import java.util.ArrayList;
 import java.util.concurrent.TimeUnit;
 
-import rice.Continuation;
+import rice.Futures;
 import rice.environment.Environment;
-import rice.p2p.commonapi.NodeHandleSet;
 import rice.pastry.Id;
 import rice.pastry.NodeIdFactory;
 import rice.pastry.PastryNode;
@@ -115,22 +114,20 @@ public class LookupServiceTest {
     for (LookupService lookupService : lookups) {
       final Id id = nidFactory.generateNodeId();
       System.out.println("Requesting id "+id);
-      lookupService.requestNodeHandles(id, 3, new Continuation<NodeHandleSet,Exception>() {
-        @Override
-        public void receiveException(Exception exception) {
-          if (exception instanceof LookupService.NodeLookupTimeoutException) {
-            System.out.println("Request for "+id+" timed out");
-          } else {
-            System.out.println("Exception requesting "+id+": "+exception.getMessage());
-            exception.printStackTrace();
-          }
-        }
-
-        @Override
-        public void receiveResult(NodeHandleSet result) {
+      Futures.reportUnhandled(lookupService.requestNodeHandles(id, 3).whenComplete((result, failure) -> {
+        if (failure == null) {
           System.out.println("ReplicaSet for "+id+": "+result);
+          return;
         }
-      });
+        // unwrap before testing the class: dependent stages wrap the failure in a CompletionException
+        Throwable exception = Futures.unwrap(failure);
+        if (exception instanceof LookupService.NodeLookupTimeoutException) {
+          System.out.println("Request for "+id+" timed out");
+        } else {
+          System.out.println("Exception requesting "+id+": "+exception.getMessage());
+          exception.printStackTrace();
+        }
+      }), env);
     }
   }
 
