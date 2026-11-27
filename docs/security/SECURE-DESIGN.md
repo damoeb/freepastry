@@ -228,6 +228,53 @@ Reading of the baseline:
 - **LieInJoin** alone has no measurable effect with uniform ids: the joiner asks the (honest-acting) colluders of the lying leaf set for their own leaf sets and finds the honest neighbours within the usual ~3 s.
 - **Diversity:** routing tables reach a normalised domain entropy of 0.67–0.71 and leaf sets 0.87 with honest nodes only; PNS concentrates the routing table in near domains. `FastPing` colluders, spread over all domains, raise the routing-table entropy (0.77–0.83), so entropy alone does not reveal slot capture.
 
+#### After P1 (cheap routing step, 2026-11-27, `q4-p1-routing`)
+
+The harness now models certified mode by default (`Scenario.Routing.CERTIFIED`: `pastry_rtMax_certified = 3` and `pastry_routing_hardened = true`); `Routing.PLAIN` reproduces the P0 runs and labels its cells ` routing=plain`. `baseline-matrix.jsonl` and `baseline-smoke.jsonl` hold the P1 numbers; the P0 numbers above stay as the "before". Same matrix (380 runs, 262 s with 4 threads). Means over 5 seeds, P0 → P1, the cells without churn that the phase moves (the churn cells move the same way):
+
+| Cell (UNIFORM, churn none) | Lookup success | Malicious share RT | Joiners converged | Msgs per lookup |
+| --- | --- | --- | --- | --- |
+| N=200 f=0.1 Drop | 0.8285 → 0.8232 | 0.1089 → 0.0932 | 0.88 → 0.94 | 36.3 → 36.5 |
+| N=200 f=0.1 Drop+FastPing | 0.5807 → 0.7758 | 0.3350 → 0.1437 | 0.40 → 0.14 | 34.9 → 34.9 |
+| N=200 f=0.1 Misroute+FastPing | 0.6767 → 0.8760 | 0.3298 → 0.1383 | 1.00 → 1.00 | 36.1 → 36.6 |
+| N=200 f=0.1 PoisonRows+FastPing | 1.0000 → 0.9998 | 0.3836 → 0.1738 | 1.00 → 1.00 | 36.3 → 36.6 |
+| N=200 f=0.2 none | 1.0000 → 0.9998 | 0.2052 → 0.1914 | 1.00 → 1.00 | 32.9 → 33.0 |
+| N=200 f=0.2 Drop | 0.6570 → 0.6648 | 0.2130 → 0.1929 | 0.48 → 0.82 | 31.8 → 32.5 |
+| N=200 f=0.2 Drop+FastPing | 0.3807 → 0.5652 | 0.5025 → 0.2816 | 0.20 → 0.04 | 30.7 → 30.8 |
+| N=200 f=0.2 Misroute+FastPing | 0.5858 → 0.7828 | 0.4911 → 0.2708 | 1.00 → 1.00 | 32.1 → 32.6 |
+| N=200 f=0.2 PoisonRows+FastPing | 0.9997 → 1.0000 | 0.5865 → 0.3141 | 1.00 → 1.00 | 32.4 → 32.8 |
+| N=200 f=0.3 Drop | 0.5327 → 0.5380 | 0.3063 → 0.2804 | 0.48 → 0.76 | 28.1 → 28.6 |
+| N=200 f=0.3 Drop+FastPing | 0.2870 → 0.4483 | 0.5895 → 0.3831 | 0.04 → 0.12 | 26.7 → 27.2 |
+| N=200 f=0.3 Misroute+FastPing | 0.5767 → 0.7258 | 0.5817 → 0.3659 | 1.00 → 1.00 | 28.4 → 28.8 |
+| N=200 f=0.3 PoisonRows+FastPing | 1.0000 → 0.9997 | 0.6831 → 0.4210 | 1.00 → 1.00 | 28.7 → 29.0 |
+| N=1000 f=0.1 Drop | 0.7817 → 0.7917 | 0.1001 → 0.0841 | 0.83 → 0.93 | 175.5 → 176.6 |
+| N=1000 f=0.1 Drop+FastPing | 0.4633 → 0.6968 | 0.3892 → 0.1531 | 0.18 → 0.15 | 168.1 → 168.4 |
+| N=1000 f=0.1 Misroute+FastPing | 0.5470 → 0.7870 | 0.3833 → 0.1723 | 1.00 → 1.00 | 176.2 → 176.9 |
+| N=1000 f=0.1 PoisonRows+FastPing | 1.0000 → 1.0000 | 0.4960 → 0.2249 | 1.00 → 1.00 | 176.2 → 176.7 |
+| N=1000 f=0.2 none | 0.9997 → 1.0000 | 0.1998 → 0.1779 | 1.00 → 1.00 | 158.8 → 159.0 |
+| N=1000 f=0.2 Drop | 0.6025 → 0.6067 | 0.2016 → 0.1744 | 0.65 → 0.82 | 155.2 → 156.9 |
+| N=1000 f=0.2 Drop+FastPing | 0.2680 → 0.4890 | 0.5485 → 0.2811 | 0.13 → 0.05 | 149.0 → 148.7 |
+| N=1000 f=0.2 Misroute+FastPing | 0.4685 → 0.6747 | 0.5362 → 0.2925 | 1.00 → 1.00 | 157.3 → 157.9 |
+| N=1000 f=0.2 PoisonRows+FastPing | 1.0000 → 1.0000 | 0.6401 → 0.3439 | 1.00 → 1.00 | 157.6 → 158.0 |
+| N=1000 f=0.3 Drop | 0.4313 → 0.4447 | 0.2942 → 0.2733 | 0.50 → 0.70 | 135.4 → 137.3 |
+| N=1000 f=0.3 Drop+FastPing | 0.1737 → 0.3147 | 0.6468 → 0.4021 | 0.06 → 0.01 | 129.9 → 129.8 |
+| N=1000 f=0.3 Misroute+FastPing | 0.4755 → 0.6025 | 0.6352 → 0.4097 | 1.00 → 1.00 | 138.8 → 139.1 |
+| N=1000 f=0.3 PoisonRows+FastPing | 0.9998 → 0.9998 | 0.7303 → 0.4383 | 1.00 → 1.00 | 139.2 → 139.5 |
+
+Reading:
+
+- **Slot capture is cut by roughly half:** with `FastPing` the malicious routing-table share falls from 0.50–0.73 to 0.28–0.44 at `f = 0.2–0.3`, and to 0.14–0.22 at `f = 0.1`; the design target "≤ 0.3 at `f = 0.2`" holds for N = 200 and N = 1000 (0.28). Without `FastPing` the share stays at or slightly below `f`.
+- **Lookups:** `Drop+FastPing` lookup success rises from 0.38 to 0.57 (N = 200, `f = 0.2`) and from 0.27 to 0.49 (N = 1000); `Misroute+FastPing` from 0.47–0.59 to 0.67–0.78. Plain `Drop` does not move (0.60–0.66): a dropper that holds a slot fairly is the job of P4/P5.
+- **Honest cells, LieInJoin and PoisonRows without loss:** lookup success ≥ 0.9997 without churn, messages per lookup unchanged (±1 %).
+- **Late joiners under `Drop+FastPing` converge less often** (0.20 → 0.04 at N = 200, `f = 0.2`): proximity neighbour selection at join now works (see the PNS fix below) and so finds the fast colluders, which drop the joiner's messages. Under plain `Drop` convergence improves (0.48 → 0.82). Secure join is P6.
+- **The hysteresis delays capture, it does not prevent it.** Most of the gain comes from the tenure: an entry stays 10 minutes, so the tables keep their first, nearly random entries through the 10-minute attack window. A probe with a 40-minute attack window (N = 200, `f = 0.2`, `Drop+FastPing`, seed 1, measured before the PNS fix) gave a malicious share of 0.24 after 10 minutes and 0.44 after 40 minutes (plain mode 0.48 and 0.53). The random next hop draws among the slot's entries within 2× of the median, so a colluder that holds one of three entries carries about a third of the slot's traffic instead of all of it; against a forged RTT that lasts, only authenticated liveness (P6) and the constrained table (P5) help.
+- **Join answer size** (`JoinRequestSizeTest`, 3 handles per slot, two addresses per handle): IPv4 7.8 KB (N ≈ 16³) to 11.8 KB (16⁵); IPv6 12.0 KB to 18.1 KB, all under the 20 480 B primary-socket limit, so no change was needed. Beyond about 16⁵ nodes with IPv6 a join answer falls back to a BIG-message socket.
+
+Found on the way (both fixed in P1, both affect plain mode too):
+
+- **PNS measured the wrong node** (FreePastry 2.1): `ProximityNeighborSelectionApplication.closestToMe` asked the proximity of the same handle for every candidate, so the joiner's choice among a row's handles was arbitrary, and with 3 handles per slot the walk through route rows could go round in a circle for ever (N = 1000, seeds 4 and 5: about 970 nodes never ready, 4.9 million route row requests in one run). It now measures each candidate and stops after 128 route rows (`ThreeHandleRingFormsTest`).
+- **The simulator gave received messages no sender:** the direct transport hands over the sender's object without a deserializer, so `BroadcastRouteRow.getSender()` was null and the P3 route-row broadcast budget treated every simulated row as the node's own. `PastryNode.messageReceived` now sets the transport's peer when the sender is missing; over sockets nothing changes.
+
 ### Test strategy
 
 The harness proves itself: with `f = 0`, delivery ratio and lookup success are 1.0 and convergence completes; with `Drop` at `f = 0.2`, lookup success is below a threshold that the analysis predicts (sanity, not a target). The baseline cells become the red tests of later phases, kept as `@Tag("adversary")` tests with thresholds that fail today.
@@ -262,6 +309,15 @@ Selector and simulator: all on the selector thread (`RoutingTable.put` asserts i
 Test (red/green): harness cell `f = 0.2, Drop+FastPing, UNIFORM`: malicious share of proximity-table entries of honest nodes drops from the baseline (expected ≫ 0.2) to ≤ 0.3, and lookup success rises by a margin fixed after the baseline. Unit tests for `RouteSet.put` hysteresis and domain rule (property tests, part 7). Windowed RTT: unit test with a manual clock — one forged low sample no longer sticks.
 
 Cost: routing-table memory ×3 (about 60 → 180 handles for N = 10⁴); more pings while sets fill (`RouteSet.put` pings every new handle, `RouteSet.java:163`); row messages ×3. Routing latency: mean stretch rises slightly (bounded by the RTT factor). **Unsure:** how much; the harness reports stretch as an extra metric.
+
+As built in P1 (deviations from the plan above):
+
+- **Switch:** `pastry_routing_hardened` (plain mode, default false) turns on the random next hop, the hysteresis and the unsolicited-row rule; `CertifiedSocketPastryNodeFactory` always hardens and uses `pastry_rtMax_certified` (3) instead of `pastry_rtMax` (1). The hysteresis is not applied in plain mode by default, because with one handle per slot a 10-minute tenure would freeze PNS.
+- **Reference of the RTT factor:** the slot's upper-median live entry (of three, the second closest), not the closest. With the closest as reference, a colluder that appears 10× closer (the harness's `FastPing`) excludes every honest entry for any factor below 10, so the random choice would change nothing. With the median, at least half the live entries of a slot are always eligible.
+- **Hysteresis:** a live entry younger than the tenure is not a replacement candidate at all; among the tenured ones the farthest is replaced if the newcomer is closer by the margin. Insertion times are local.
+- **Unsolicited rows:** a row is solicited if it comes from a peer this node sent a `RequestRouteRow` to in the last 60 s (one answer per request), or from the node itself (the rows of its own join). An unsolicited row is taken in once per sender per 5 s; it puts its connection sender and handles for empty slots (the hole repair `checkForRouteTableHole` sends it for); a handle for an occupied slot becomes a candidate and enters only when a second, different sender names it ("or our own ping" is not implemented: in the simulator proximity needs no ping). Remembered peers and candidates are bounded (1024 each, least recently used out).
+- **Windowed RTT** applies everywhere (transport layer, no switch); the provider keeps its name `MinRTTProximityProvider`. The domain-aware replacement rule stays in P7.
+- **Randomness:** `rice.environment.random.SecureRandomSource` in certified mode; the simulator uses the environment's seeded source, and the P0 determinism test stays green.
 
 ### 2b. Routing failure test: signed root receipt and density test
 
