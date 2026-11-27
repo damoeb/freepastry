@@ -28,7 +28,7 @@ freepastry-transport    -> core
 freepastry-core         -> Bouncy Castle bcprov, SLF4J API
 ```
 
-- **core** holds what every layer shares: `rice` (`Continuation` and friends), `rice.environment`, `rice.selector`, `rice.p2p.commonapi`, `rice.p2p.util` and the default `freepastry.params`.
+- **core** holds what every layer shares: `rice` (`Futures`, `Outcome`, `Continuation`), `rice.environment`, `rice.selector`, `rice.p2p.commonapi`, `rice.p2p.util` and the default `freepastry.params`.
 - **transport** is the generic layer stack, `org.mpisws.p2p.transport.**` without PeerReview. It knows nothing about Pastry: the simulated `transport.direct.DirectTransportLayer` takes a `GenericNetworkSimulator` and a `LivenessProvider`, and the caller (`DirectPastryNodeFactory`) registers it with the `rice.pastry.direct.NetworkSimulator`.
 - **past** (with replication) and **persistence** use only the common API, not `rice.pastry`; their tests use Pastry ids in test scope.
 - **peerreview** (`org.mpisws.p2p.transport.peerreview.**`) is a transport layer, but it needs pki's certificates, so it is its own module above pki.
@@ -84,9 +84,9 @@ An exception thrown by a task or invocation goes to `environment.getExceptionStr
 - Liveness pings and timeouts.
 - `PastryNode.receiveMessage()`, which calls `MessageDispatch`, which calls `PastryAppl.receiveMessage()`, which calls `PastryEndpoint`, which calls `Application.forward()`, `deliver()` and `update()`. **All application upcalls run here.**
 - Join, leaf set and route set maintenance (`ScheduledMessage`s and the protocol message handlers).
-- Every continuation handed back by the `Processor` or a `WorkRequest`.
+- The completion of every future the `Processor`, a `WorkRequest`, the storages, PAST and Glacier hand back, and so every dependent stage registered on it without `Async`.
 
-**Rule of thumb:** don't block on the selector thread. Every blocked millisecond holds up all networking and timers of every node that shares this selector. Never wait on a result that only the selector thread can deliver: that deadlocks. The new `rice.FutureContinuation` warns about the same thing for `CompletableFuture.get()`.
+**Rule of thumb:** don't block on the selector thread. Every blocked millisecond holds up all networking and timers of every node that shares this selector. Never wait on a result that only the selector thread can deliver: that deadlocks. `Futures.await` refuses to wait for a pending future on the selector thread for this reason.
 
 `isSelectorThread()` tells code which thread it is on. Several entry points use it to move themselves onto the selector thread, so they are safe to call from any thread:
 
@@ -100,19 +100,19 @@ An exception thrown by a task or invocation goes to `environment.getExceptionStr
 
 - There is no general guarantee that the rest of the API is thread-safe. Most getters (`getLeafSet()`, `getRoutingTable()`, `Endpoint.replicaSet()`, `localLookup()`) read selector-owned state without locking.
 - `SocketNodeBootstrapper.boot()` is commonly called from `main` (as in `rice.tutorial.lesson3.DistTutorial`), and its code comment says it "can be called on any thread". It does not move itself onto the selector thread, though: it relies on the layers it calls (`checkLiveness`, `schedule`, `invoke`).
-- If you need a consistent view of node state from another thread, run the code on the selector with `SelectorLoop.invoke()`, and use a `FutureContinuation` to wait for an asynchronous result.
+- If you need a consistent view of node state from another thread, run the code on the selector with `SelectorLoop.invoke()`, and wait for an asynchronous result with `Futures.await` (which refuses on the selector thread while the future is pending).
 
 One more caveat: `PastryNode.send()` to the **local** handle calls `receiveMessage()` synchronously on the caller's thread. Only sends to remote nodes are moved onto the selector thread. `receiveMessage()` is `synchronized` on the node.
 
 ### The processing thread (`SimpleProcessor`)
 
-`Processor.process(Executable, Continuation, ...)` (normally reached through `Endpoint.process()` or `PastryNode.process()`) runs CPU-bound work off the selector thread. It is used for erasure coding and bloom filters in Glacier, bloom filters in Replication, aggregate building in Aggregation, and similar work.
+`Processor.process(Executable, ...)`, which returns a `CompletableFuture` (normally reached through `Endpoint.process()` or `PastryNode.process()`) runs CPU-bound work off the selector thread. It is used for erasure coding and bloom filters in Glacier, bloom filters in Replication, aggregate building in Aggregation, and similar work.
 
 In `SimpleProcessor`:
 
 - Requests go into a `PriorityBlockingQueue` that a single `ProcessingThread` drains. The thread runs at `Thread.MIN_PRIORITY`.
 - `ProcessingRequest` orders the queue by priority (lower runs first), then by submission order.
-- `ProcessingRequest.run()` calls `Executable.execute()`, then delivers the result or the exception through `selectorManager.invoke(...)`. **The continuation always runs on the selector thread**, never on the processing thread.
+- `ProcessingRequest.run()` calls `Executable.execute()`, then delivers the result or the exception through `selectorManager.invoke(...)`. **The future always completes on the selector thread**, never on the processing thread.
 
 ### The blocking-IO thread (`SimpleProcessor`)
 
@@ -133,7 +133,7 @@ An application's own threads (`main`, a GUI) typically:
 - wait for the node with `PastryNode.awaitReadyOrJoinFailed(timeout, unit)`, usually in a loop that also checks `joinFailed()` (as in the tutorials; it returns once the node is ready or its join has failed, or after the timeout),
 - call `Endpoint.route()`.
 
-To call into FreePastry and wait for the answer, use `FutureContinuation.call(...)` and wait on the `CompletableFuture` it returns.
+To call into FreePastry and wait for the answer, take the `CompletableFuture` the call returns (for a call that takes a `Continuation`, from `Futures.call(...)`) and wait on it with `Futures.await`.
 
 ### Several nodes in one JVM
 
@@ -147,7 +147,7 @@ The cloning is done in `NodeEnvironments`, which `SocketPastryNodeFactory.cloneE
 
 ### The simulator
 
-In the simulator there is only one thread. `Environment.directEnvironment()` uses a `DirectTimeSource` and a `SimProcessor`. `SimProcessor` runs both `process()` and `processBlockingIO()` work on the selector thread itself, via `invoke()`. The work is serialized, but continuations still arrive on the selector thread.
+In the simulator there is only one thread. `Environment.directEnvironment()` uses a `DirectTimeSource` and a `SimProcessor`. `SimProcessor` runs both `process()` and `processBlockingIO()` work on the selector thread itself, via `invoke()`. The work is serialized, but futures still complete on the selector thread. Timeouts must use the selector's timer (`Futures.timeout`), which runs on virtual time.
 
 `org.mpisws.p2p.transport.direct.EventSimulator` (the base class of `rice.pastry.direct.BasicNetworkSimulator`) does the rest:
 
@@ -281,20 +281,22 @@ How messages are wrapped:
 - `PastryEndpoint.route()` wraps the application message in a `PastryEndpointMessage`, inside a `rice.pastry.routing.RouteMessage` addressed to the router.
 - On each hop the router calls `PastryEndpoint.receiveMessage()`, which calls `application.forward(rm)`. Then the endpoint either delivers locally (`application.deliver(...)`) or calls `getRouter().route(rm)` again.
 
-## Callbacks: `rice.Continuation`
+## Callbacks: futures and `rice.Continuation`
 
-Every operation that can take time is asynchronous and reports through `rice.Continuation<R, E extends Exception>`, which has two methods, `receiveResult(R)` and `receiveException(E)`. Nested helper classes cover the common patterns:
+The data path (processing, persistence, PAST, Glacier and Aggregation, the replication manager) returns `java.util.concurrent.CompletableFuture`s. `rice.Futures` documents and enforces the rules that keep them on the selector thread:
 
-- `StandardContinuation<R, P, E>` forwards exceptions to a parent continuation, so you only implement `receiveResult`.
-- `ErrorContinuation` forwards results to a parent, so you only implement the error path.
-- `SimpleContinuation` takes `Object` results and `Exception`s.
-- `ListenerContinuation` logs and ignores. Its Javadoc says it is for testing only.
-- `NamedContinuation` wraps another continuation with a name, for logging.
-- `MultiContinuation` collects N results: `getSubContinuation(i)` returns one continuation per sub-operation, and `isDone()` and `getResult()` can be overridden. It is used for fan-out to replicas.
+1. A future is completed only on the selector thread (a source that hops threads completes it inside `SelectorLoop.invoke`), so its dependent stages run there too.
+2. Dependent stages use the methods without `Async`; an `*Async` method only with `SelectorLoop.executor()`.
+3. Timeouts use the selector's timer (`Futures.timeout`), never `orTimeout`, `completeOnTimeout` or `delayedExecutor`: those use a real-time JDK thread and break the simulator.
+4. Nobody blocks on a pending future on the selector thread; code off the selector waits with `Futures.await`, the only main code that calls `get()`.
+5. A terminal stage in protocol code ends with `Futures.reportUnhandled(stage, environment)`, so an exception thrown in a callback still reaches the `ExceptionStrategy`.
+6. A failure is unwrapped with `Futures.unwrap` before an `instanceof` test: dependent stages wrap it in a `CompletionException`.
 
-`rice.Executable<R, E>` is the task type for the `Processor`. `rice.p2p.commonapi.Cancellable` is returned by most asynchronous calls. `rice.FutureContinuation` bridges `Continuation` and `CompletableFuture`; use it to wait for an asynchronous result from outside the selector thread.
+The ArchUnit test `FutureThreadingRulesTest` in `modules/tutorials` enforces rules 2 to 4 for all main code. A fan-out to replicas is `Futures.collect` (waits for all; one `rice.Outcome`, a sealed `Success` or `Failure`, per operation, so a failed replica does not fail the result) or `Futures.quorum` (done early once a check says so, such as PAST's insert). `Environment.destroy()` fails the futures that sources registered with `Environment.track` with an `EnvironmentDestroyedException`. A future may already be complete when it is returned (for example from `MemoryStorage`); a stage registered then runs at once, on the registering thread.
 
-Continuations are normally called back on the selector thread, but not always asynchronously. Some implementations call the continuation before the request method has returned, for example `MemoryStorage`, `DirectPastryNodeFactory.getLeafSet()`, and transport requests that fail at once.
+The network APIs of pastry, transport, peerreview and filetransfer still take a `rice.Continuation<R, E extends Exception>` (`receiveResult(R)`, `receiveException(E)`) and return a `rice.p2p.commonapi.Cancellable`. `Futures.call` turns such a call into a future, `Futures.forward` delivers a future to a continuation, and `Futures.onCancel` cancels the request when the future is cancelled. `Continuation.ListenerContinuation` logs a failure and ignores the result; tests use it.
+
+`rice.Executable<R, E>` is the task type for the `Processor`.
 
 ## Serialization
 
@@ -326,17 +328,17 @@ Parameters come from `freepastry.params` (defaults, on the classpath) overlaid b
 
 ## Persistence (`rice.persistence`)
 
-The interfaces are asynchronous and use `Continuation`s:
+The interfaces are asynchronous and return `CompletableFuture`s, completed on the selector thread:
 
 - `Catalog`: `exists`, `scan`, `getSize`, …
-- `Storage extends Catalog`: `store(id, metadata, obj, c)`, `unstore`, `getObject`, `getMetadata`, `setMetadata`.
+- `Storage extends Catalog`: `store(id, metadata, obj)`, `unstore`, `getObject`, `getMetadata`, `setMetadata`.
 - `Cache extends Catalog`: `cache`, `uncache`, `setMaximumSize`.
 - `CachedStorage extends Cache, Storage`: a `Storage` plus a `Cache`, implemented by `CachedStorageImpl`. This is what PAST takes as its `manager`.
 
 The implementations:
 
 - `PersistentStorage` stores data on disk under a root directory, with a size limit. It writes one file per object in a versioned binary format (`ObjectFileFormat`), keeps a metadata index persisted in per-directory `metadata.cache` files (`MetadataIndex`), and recovers after crashes. The values are written by the `StorageSerializer` it is built with: `PastStorageSerializer`, `GlacierStorageSerializer` or `AggregationStorageSerializer`, which use the raw serialization of the wire. Files of the old Java-serialized XML format are not read. It does all disk IO through `Processor.processBlockingIO()` and delivers results on the selector thread. Its Javadoc lists restrictions on key `toString()`s, for example no `.` or `!`.
-- `MemoryStorage` is a hash table, not durable. It calls continuations synchronously.
+- `MemoryStorage` is a hash table, not durable. Its futures may already be complete when they are returned.
 - `LRUCache` (backed by a `Storage`) and `NoOpCache`.
 - `LockManager`/`LockManager` serialize operations per id.
 

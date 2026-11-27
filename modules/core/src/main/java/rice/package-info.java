@@ -35,15 +35,20 @@ advised of the possibility of such damage.
 
 *******************************************************************************/
 /**
- * Root of the FreePastry API: the asynchronous callback types used throughout the code base.
- * {@link rice.Continuation} receives the result or exception of an asynchronous call and has helpers
- * such as {@code StandardContinuation} and {@code MultiContinuation}. {@link rice.Executable} is a
- * task with a result that is run off the selector thread by the
- * {@link rice.environment.processing.Processor}, and {@link rice.Destructible} is implemented by
- * everything that must be released when a node or environment is destroyed.
+ * Root of the FreePastry API: the asynchronous types used throughout the code base.
  * <p>
- * Threading: continuations passed to FreePastry are normally called back on the selector thread;
- * never block inside them.
+ * The data path (processing, persistence, PAST, Glacier, Aggregation) returns
+ * {@link java.util.concurrent.CompletableFuture}s, completed on the selector thread; {@link rice.Futures} holds the
+ * rules that keep them there and the helpers (fan-out with {@link rice.Futures#collect} and
+ * {@link rice.Futures#quorum}, one {@link rice.Outcome} per operation; selector timeouts; waiting off the
+ * selector). The network APIs of pastry, transport, peerreview and filetransfer still take a
+ * {@link rice.Continuation} and return a {@code Cancellable}; {@link rice.Futures#call} and
+ * {@link rice.Futures#forward} cross between the two. {@link rice.Executable} is a task with a result that is run
+ * off the selector thread by the {@link rice.environment.processing.Processor}, and {@link rice.Destructible} is
+ * implemented by everything that must be released when a node or environment is destroyed.
+ * <p>
+ * Threading: futures and continuations are completed on the selector thread; never block inside their
+ * callbacks.
  */
 @NullMarked
 package rice;

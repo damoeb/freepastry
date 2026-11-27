@@ -307,9 +307,8 @@ public final class Futures {
 
   /**
    * Waits for all {@code operations} and collects their outcomes, the failures included: unlike
-   * {@code CompletableFuture.allOf}, a failed operation does not fail the result. This is the default behaviour
-   * of {@code Continuation.MultiContinuation}, except that an empty list completes at once (a
-   * MultiContinuation for zero results never completes).
+   * {@code CompletableFuture.allOf}, a failed operation does not fail the result. An empty list completes at
+   * once.
    *
    * @param operations the futures of the operations
    * @return the outcomes, in the order of {@code operations}; completed on the thread that completes the last
@@ -321,9 +320,8 @@ public final class Futures {
   }
 
   /**
-   * Completes once {@code isDone} says so: the fan-out of {@code Continuation.MultiContinuation} with an
-   * overridden {@code isDone()} and {@code getResult()}, such as PAST's insert that is done once enough replicas
-   * stored the object. {@code isDone} is called after each outcome that comes in (and once at the start if
+   * Completes once {@code isDone} says so: a fan-out that may finish early, such as PAST's insert that is done
+   * once enough replicas stored the object. {@code isDone} is called after each outcome that comes in (and once at the start if
    * {@code operations} is empty); outcomes after the fan-out is done are ignored.
    *
    * @param operations the futures of the operations
