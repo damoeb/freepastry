@@ -9,7 +9,6 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 
 import org.junit.jupiter.api.Test;
-import rice.Continuation.MultiContinuation;
 import rice.environment.Environment;
 import rice.selector.SelectorLoop;
 
@@ -19,9 +18,9 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * Characterises {@link Futures#collect} and {@link Futures#quorum} against the {@link MultiContinuation} they
- * replace: the same scenario runs through both, and both must deliver the same result after the same event, on
- * the same thread.
+ * Characterises {@link Futures#collect} and {@link Futures#quorum}, the fan-outs of replica requests: each test
+ * lists the events (one operation completes) and asserts after which event the fan-out delivers, what, how often,
+ * and on which thread.
  */
 public class FuturesFanoutTest {
 
@@ -75,7 +74,7 @@ public class FuturesFanoutTest {
     return successes;
   }
 
-  /** The outcomes in the shape of MultiContinuation's Object[]: the value, or the exception. */
+  /** The outcomes as an Object[]: the value, or the exception. */
   static Object[] asResultArray(List<Outcome<Object>> outcomes) {
     Object[] result = new Object[outcomes.size()];
     for (int i = 0; i < result.length; i++) {
@@ -96,41 +95,14 @@ public class FuturesFanoutTest {
   }
 
   /**
-   * Runs the events through a MultiContinuation and through futures, on the calling thread.
+   * Runs the events through futures, on the calling thread.
    *
    * @param withQuorum use the PAST insert rule instead of waiting for all
-   * @return the MultiContinuation's delivery and the future's
+   * @return what the fan-out delivered
    */
-  static Delivery[] run(int operationCount, List<Event> events, boolean withQuorum, BooleanSupplier isSelectorThread) {
-    final Delivery[] deliveries = {new Delivery(), new Delivery()};
+  static Delivery run(int operationCount, List<Event> events, boolean withQuorum, BooleanSupplier isSelectorThread) {
+    final Delivery delivery = new Delivery();
     final int[] currentEvent = {-1};
-
-    Continuation<Object, Exception> parent = new Continuation<Object, Exception>() {
-      @Override
-      public void receiveResult(Object result) {
-        deliveries[0].result(result, currentEvent[0], isSelectorThread.getAsBoolean());
-      }
-
-      @Override
-      public void receiveException(Exception exception) {
-        deliveries[0].failure(exception, currentEvent[0], isSelectorThread.getAsBoolean());
-      }
-    };
-    MultiContinuation<Object> multiContinuation = withQuorum
-        ? new MultiContinuation<Object>(parent, operationCount) {
-            @Override
-            public boolean isDone() throws Exception {
-              return quorumReached(haveResult, result);
-            }
-
-            @Override
-            public Object getResult() {
-              return successes(result);
-            }
-          }
-        : new MultiContinuation<Object>(parent, operationCount);
-    List<Continuation<Object, Exception>> subContinuations = new ArrayList<Continuation<Object, Exception>>();
-    for (int i = 0; i < operationCount; i++) subContinuations.add(multiContinuation.getSubContinuation(i));
 
     List<CompletableFuture<Object>> operations = new ArrayList<CompletableFuture<Object>>();
     for (int i = 0; i < operationCount; i++) operations.add(new CompletableFuture<Object>());
@@ -141,9 +113,9 @@ public class FuturesFanoutTest {
         : Futures.<Object>collect(operations).thenApply(FuturesFanoutTest::asResultArray);
     var _ = fanout.whenComplete((value, throwable) -> {
       if (throwable == null) {
-        deliveries[1].result(value, currentEvent[0], isSelectorThread.getAsBoolean());
+        delivery.result(value, currentEvent[0], isSelectorThread.getAsBoolean());
       } else {
-        deliveries[1].failure((Exception) Futures.unwrap(throwable), currentEvent[0], isSelectorThread.getAsBoolean());
+        delivery.failure((Exception) Futures.unwrap(throwable), currentEvent[0], isSelectorThread.getAsBoolean());
       }
     });
 
@@ -151,57 +123,32 @@ public class FuturesFanoutTest {
       currentEvent[0] = i;
       Event event = events.get(i);
       if (event.outcome() instanceof Exception exception) {
-        subContinuations.get(event.index()).receiveException(exception);
         operations.get(event.index()).completeExceptionally(exception);
       } else {
-        subContinuations.get(event.index()).receiveResult(event.outcome());
         operations.get(event.index()).complete(event.outcome());
       }
     }
-    return deliveries;
-  }
-
-  static void assertSameDelivery(Delivery[] deliveries) {
-    Delivery multi = deliveries[0];
-    Delivery future = deliveries[1];
-    assertEquals(multi.afterEvent, future.afterEvent, "delivered after the same event");
-    assertEquals(multi.deliveries, future.deliveries, "delivered as often");
-    assertEquals(multi.onSelector, future.onSelector, "delivered on the same thread");
-    if (multi.result instanceof Object[] multiResult) {
-      assertTrue(Arrays.equals(multiResult, (Object[]) future.result),
-          Arrays.toString(multiResult) + " vs " + Arrays.toString((Object[]) future.result));
-    } else {
-      assertEquals(multi.result, future.result);
-    }
-    if (multi.failure == null) {
-      assertEquals(null, future.failure);
-    } else {
-      assertEquals(multi.failure.getClass(), future.failure.getClass());
-      assertEquals(multi.failure.getMessage(), future.failure.getMessage());
-    }
+    return delivery;
   }
 
   @Test
   void collectWaitsForAllAndKeepsTheOrderOfTheOperations() {
-    Delivery[] deliveries = run(3, List.of(new Event(2, "c"), new Event(0, "a"), new Event(1, "b")), false, ON_TEST_THREAD);
-    assertSameDelivery(deliveries);
-    assertEquals(2, deliveries[1].afterEvent);
-    assertTrue(Arrays.equals(new Object[] {"a", "b", "c"}, (Object[]) deliveries[1].result));
+    Delivery delivery = run(3, List.of(new Event(2, "c"), new Event(0, "a"), new Event(1, "b")), false, ON_TEST_THREAD);
+    assertEquals(2, delivery.afterEvent);
+    assertTrue(Arrays.equals(new Object[] {"a", "b", "c"}, (Object[]) delivery.result));
   }
 
   @Test
   void collectKeepsFailuresAsEntries() {
     IOException failure = new IOException("replica down");
-    Delivery[] deliveries = run(3, List.of(new Event(0, "a"), new Event(1, failure), new Event(2, "c")), false, ON_TEST_THREAD);
-    assertSameDelivery(deliveries);
-    assertSame(failure, ((Object[]) deliveries[1].result)[1]);
+    Delivery delivery = run(3, List.of(new Event(0, "a"), new Event(1, failure), new Event(2, "c")), false, ON_TEST_THREAD);
+    assertSame(failure, ((Object[]) delivery.result)[1]);
   }
 
   @Test
   void collectIgnoresASecondOutcomeOfTheSameOperation() {
-    Delivery[] deliveries = run(2, List.of(new Event(0, "a"), new Event(0, "again"), new Event(1, "b")), false, ON_TEST_THREAD);
-    assertSameDelivery(deliveries);
-    assertTrue(Arrays.equals(new Object[] {"a", "b"}, (Object[]) deliveries[1].result));
+    Delivery delivery = run(2, List.of(new Event(0, "a"), new Event(0, "again"), new Event(1, "b")), false, ON_TEST_THREAD);
+    assertTrue(Arrays.equals(new Object[] {"a", "b"}, (Object[]) delivery.result));
   }
 
   @Test
@@ -212,22 +159,20 @@ public class FuturesFanoutTest {
 
   @Test
   void quorumCompletesEarlyOnceEnoughSucceeded() {
-    Delivery[] deliveries = run(4, List.of(new Event(3, true), new Event(1, new IOException("down")), new Event(0, true),
+    Delivery delivery = run(4, List.of(new Event(3, true), new Event(1, new IOException("down")), new Event(0, true),
         new Event(2, true)), true, ON_TEST_THREAD);
-    assertSameDelivery(deliveries);
-    assertEquals(2, deliveries[1].afterEvent, "done after the second success");
-    assertEquals(1, deliveries[1].deliveries, "the late outcome is ignored");
+    assertEquals(2, delivery.afterEvent, "done after the second success");
+    assertEquals(1, delivery.deliveries, "the late outcome is ignored");
     // a missing outcome counts as success, a failure as no success
-    assertTrue(Arrays.equals(new Boolean[] {true, false, true, true}, (Boolean[]) deliveries[1].result));
+    assertTrue(Arrays.equals(new Boolean[] {true, false, true, true}, (Boolean[]) delivery.result));
   }
 
   @Test
   void quorumFailsWithTheExceptionOfTheCheck() {
-    Delivery[] deliveries = run(3, List.of(new Event(0, false), new Event(1, new IOException("down")), new Event(2, true)),
+    Delivery delivery = run(3, List.of(new Event(0, false), new Event(1, new IOException("down")), new Event(2, true)),
         true, ON_TEST_THREAD);
-    assertSameDelivery(deliveries);
-    assertEquals(IOException.class, deliveries[1].failure.getClass());
-    assertEquals("only 1 successes", deliveries[1].failure.getMessage());
+    assertEquals(IOException.class, delivery.failure.getClass());
+    assertEquals("only 1 successes", delivery.failure.getMessage());
   }
 
   @Test
@@ -235,22 +180,20 @@ public class FuturesFanoutTest {
     Environment environment = new Environment();
     try {
       SelectorLoop selector = environment.getSelectorManager();
-      CompletableFuture<Delivery[]> ran = new CompletableFuture<Delivery[]>();
+      CompletableFuture<Delivery> ran = new CompletableFuture<Delivery>();
       selector.invoke(() -> ran.complete(run(2, List.of(new Event(1, "b"), new Event(0, "a")), false, selector::isSelectorThread)));
-      Delivery[] deliveries = ran.get(5, TimeUnit.SECONDS);
-      assertSameDelivery(deliveries);
-      assertTrue(deliveries[1].onSelector);
+      Delivery delivery = ran.get(5, TimeUnit.SECONDS);
+        assertTrue(delivery.onSelector);
     } finally {
       environment.destroy();
     }
   }
 
   @Test
-  void anEmptyCollectCompletesAtOnceUnlikeAMultiContinuation() {
-    Delivery[] deliveries = run(0, List.of(), false, ON_TEST_THREAD);
-    assertEquals(0, deliveries[0].deliveries, "a MultiContinuation for zero results never completes");
-    assertEquals(1, deliveries[1].deliveries, "collect() of nothing completes at once");
-    assertEquals(0, ((Object[]) deliveries[1].result).length);
+  void anEmptyCollectCompletesAtOnce() {
+    Delivery delivery = run(0, List.of(), false, ON_TEST_THREAD);
+    assertEquals(1, delivery.deliveries, "collect() of nothing completes at once");
+    assertEquals(0, ((Object[]) delivery.result).length);
   }
 
   @Test
