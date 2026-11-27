@@ -38,11 +38,13 @@ package rice.p2p.glacier.v2;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 
 import org.slf4j.Logger;
-import rice.Continuation;
 import rice.Futures;
+import rice.Outcome;
 import rice.environment.Environment;
 import rice.p2p.commonapi.Id;
 import rice.p2p.commonapi.IdFactory;
@@ -99,7 +101,8 @@ final class GlacierBulkRefresh {
    * Refreshes many objects at once: probes which nodes hold their fragments, fetches the manifests
    * that are missing, and sends each holder one patch message for all the objects it holds.
    */
-  void refresh(final Id[] ids, final long[] versions, final long[] expirations, final Continuation<? super Object[], Exception> command) {
+  CompletableFuture<List<Outcome<Boolean>>> refresh(final Id[] ids, final long[] versions, final long[] expirations) {
+    final CompletableFuture<List<Outcome<Boolean>>> refreshed = environment.track(new CompletableFuture<List<Outcome<Boolean>>>());
     scheduler.addContinuation(new GlacierContinuation() {
       int minAcceptable = (int)(numSurvivors * config.minFragmentsAfterInsert());
       FragmentKey[][] fragmentKey;
@@ -247,12 +250,12 @@ final class GlacierBulkRefresh {
             if (allSuccessful) {
               logger.debug("AR Reporing success");
 
-              Object[] result = new Object[ids.length];
+              List<Outcome<Boolean>> result = new ArrayList<Outcome<Boolean>>(ids.length);
               for (int i=0; i<ids.length; i++)
-                result[i] = Boolean.valueOf(true);
+                result.add(new Outcome.Success<Boolean>(true));
 
               answered = true;
-              command.receiveResult(result);
+              refreshed.complete(Collections.unmodifiableList(result));
             }
           }
         } else {
@@ -265,14 +268,14 @@ final class GlacierBulkRefresh {
         terminate();
 
         if (!answered) {
-          Object[] result = new Object[ids.length];
+          List<Outcome<Boolean>> result = new ArrayList<Outcome<Boolean>>(ids.length);
           Exception exception = new GlacierException("Exception during refresh: "+e);
 
           for (int i=0; i<ids.length; i++)
-            result[i] = exception;
+            result.add(new Outcome.Failure<Boolean>(exception));
 
           answered = true;
-          command.receiveResult(result);
+          refreshed.complete(Collections.unmodifiableList(result));
         }
       }
       @Override
@@ -459,15 +462,15 @@ final class GlacierBulkRefresh {
             logger.debug("AR Giving up");
             terminate();
 
-            Object[] result = new Object[ids.length];
+            List<Outcome<Boolean>> result = new ArrayList<Outcome<Boolean>>(ids.length);
             for (int i=0; i<ids.length; i++) {
-              result[i] = (successes[i] >= minAcceptable) ? (Object) Boolean.valueOf(true) : (Object) new GlacierException("Only "+successes[i]+" fragments of "+versionKey[i]+" refreshed successfully; need "+minAcceptable);
-              if (logger.isDebugEnabled()) logger.debug(" - AR Result for "+versionKey[i]+": " + ((result[i] instanceof Boolean) ? "OK" : "Failed") + " (with "+successes[i]+"/"+numFragments+" fragments, "+minAcceptable+" acceptable)");
+              result.add((successes[i] >= minAcceptable) ? new Outcome.Success<Boolean>(true) : new Outcome.Failure<Boolean>(new GlacierException("Only "+successes[i]+" fragments of "+versionKey[i]+" refreshed successfully; need "+minAcceptable)));
+              if (logger.isDebugEnabled()) logger.debug(" - AR Result for "+versionKey[i]+": " + (result.get(i).isSuccess() ? "OK" : "Failed") + " (with "+successes[i]+"/"+numFragments+" fragments, "+minAcceptable+" acceptable)");
             }
 
             if (!answered) {
               answered = true;
-              command.receiveResult(result);
+              refreshed.complete(Collections.unmodifiableList(result));
             }
           }
         }
@@ -477,6 +480,7 @@ final class GlacierBulkRefresh {
         return nextTimeout;
       }
     });
+    return refreshed;
   }
 
   /**
@@ -518,7 +522,8 @@ final class GlacierBulkRefresh {
    */
   void handlePatch(final GlacierRefreshPatchMessage refreshPatchMessage) {
     logger.atInfo().log(() -> "AR Refresh patches received for "+refreshPatchMessage.numKeys()+" keys. Processing...");
-    Continuation<Object, Exception> continuation = new Continuation<Object, Exception>() {
+    /* Walks the local fragments of the patched objects one after the other: fetch, patch and store each */
+    final class PatchRun {
       static final int phaseFetch = 1;
       static final int phaseStore = 2;
       static final int phaseAdvance = 3;
@@ -528,8 +533,7 @@ final class GlacierBulkRefresh {
       int currentIndex = 0;
       int currentFID = -1;
 
-      @Override
-      public void receiveResult(Object result) {
+      void receiveResult(Object result) {
         if (currentPhase == phaseFetch) {
           logger.debug("AR Patch: Got FAM for {}", currentKey);
 
@@ -555,7 +559,7 @@ final class GlacierBulkRefresh {
                   FragmentMetadata newMetadata = new FragmentMetadata(refreshPatchMessage.getLifetime(currentIndex), metadata.currentExpiration(), metadata.storedSince());
                   logger.debug("AR FAM {} updated ({} -> {}), writing to disk...", currentKey, newMetadata.previousExpiration(), newMetadata.currentExpiration());
                   fragmentAndManifest.replaceManifest(patched);
-                  Futures.forward(fragmentStorage.store(currentKey, newMetadata, fragmentAndManifest), this);
+                  await(fragmentStorage.store(currentKey, newMetadata, fragmentAndManifest));
                   return;
                 }
               } else {
@@ -596,7 +600,7 @@ final class GlacierBulkRefresh {
 
           currentPhase = phaseFetch;
           logger.debug("AR Patch: Fetching FAM for {}", currentKey);
-          Futures.forward(fragmentStorage.getObject(currentKey), this);
+          await(fragmentStorage.getObject(currentKey));
         }
       }
       void respond() {
@@ -612,14 +616,23 @@ final class GlacierBulkRefresh {
           refreshPatchMessage.getSource()
         );
       }
-      @Override
-      public void receiveException(Exception e) {
+      void receiveException(Throwable e) {
         logger.warn("Exception while processing AR patch (key {}, phase {}): ", currentKey, currentPhase, e);
         currentPhase = phaseAdvance;
         receiveResult(null);
       }
-    };
+      /* the next step runs once the storage completed the operation, on the selector thread */
+      void await(CompletableFuture<?> operation) {
+        Futures.reportUnhandled(operation.handle((result, failure) -> {
+          if (failure == null)
+            receiveResult(result);
+          else
+            receiveException(Futures.unwrap(failure));
+          return null;
+        }), environment);
+      }
+    }
 
-    continuation.receiveResult(null);
+    new PatchRun().receiveResult(null);
   }
 }

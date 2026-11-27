@@ -147,26 +147,29 @@ public class GlacierImpl implements Glacier, ExpiringPast, VersioningPast, Appli
     return debugCommands.handleDebugCommand(command);
   }
 
-  public void insert(final PastContent content, final Continuation<? super Boolean[], Exception> command) {
-    insert(content, ExpiringPast.INFINITY_EXPIRATION, command);
-  }
-
-  public void insert(final PastContent content, final long expiration, final Continuation<? super Boolean[], Exception> command) {
-    inserter.insert(content, expiration, command);
-  }
-
-  public void refresh(Id[] ids, long[] expirations, Continuation<? super Object[], Exception> command) {
-    long[] versions = new long[ids.length];
-    Arrays.fill(versions, 0);
-    refresh(ids, versions, expirations, command);
+  @Override
+  public CompletableFuture<Boolean[]> insert(final PastContent content) {
+    return insert(content, ExpiringPast.INFINITY_EXPIRATION);
   }
 
   @Override
-  public void refresh(final Id[] ids, final long[] versions, final long[] expirations, final Continuation<? super Object[], Exception> command) {
+  public CompletableFuture<Boolean[]> insert(final PastContent content, final long expiration) {
+    return inserter.insert(content, expiration);
+  }
+
+  @Override
+  public CompletableFuture<List<Outcome<Boolean>>> refresh(Id[] ids, long[] expirations) {
+    long[] versions = new long[ids.length];
+    Arrays.fill(versions, 0);
+    return refresh(ids, versions, expirations);
+  }
+
+  @Override
+  public CompletableFuture<List<Outcome<Boolean>>> refresh(final Id[] ids, final long[] versions, final long[] expirations) {
     Id[] storageIds = new Id[ids.length];
     for (int i = 0; i < ids.length; i++)
       storageIds[i] = policy.storageId(ids[i]);
-    inserter.refresh(storageIds, versions, expirations, command);
+    return inserter.refresh(storageIds, versions, expirations);
   }
 
   @Override
@@ -189,73 +192,60 @@ public class GlacierImpl implements Glacier, ExpiringPast, VersioningPast, Appli
     dispatcher.deliver(id, message);
   }
 
-  public void lookupHandle(Id id, NodeHandle handle, Continuation<? super PastContentHandle, Exception> command) {
-    command.receiveException(new UnsupportedOperationException("LookupHandle() is not supported on Glacier"));
-  }
-
-  public void lookupHandles(Id id, int num, Continuation<? super PastContentHandle[], Exception> command) {
-    lookupHandles(id, 0, num, command);
+  @Override
+  public CompletableFuture<PastContentHandle> lookupHandle(Id id, NodeHandle handle) {
+    return CompletableFuture.failedFuture(new UnsupportedOperationException("LookupHandle() is not supported on Glacier"));
   }
 
   @Override
-  public void lookupHandles(final Id id, final long version, int num, final Continuation<? super PastContentHandle[], Exception> command) {
+  public CompletableFuture<PastContentHandle[]> lookupHandles(Id id, int num) {
+    return lookupHandles(id, 0L, num);
+  }
+
+  @Override
+  public CompletableFuture<PastContentHandle[]> lookupHandles(final Id id, final long version, int num) {
     logger.info("lookupHandles({}v{}, n={})", id, version, num);
 
-    retriever.retrieveManifest(new VersionKey(policy.storageId(id), version), GlacierTags.LOOKUP_HANDLES, new Continuation<Object, Exception>() {
-      boolean haveAnswered = false;
-      @Override
-      public void receiveResult(Object result) {
-        if (haveAnswered) {
-          logger.debug("lookupHandles({}): received manifest {} but has already answered. Discarding...", id, result);
-          return;
-        }
-        if (result instanceof Manifest manifest) {
-          logger.debug("lookupHandles({}): received manifest {}, returning handle...", id, result);
-          haveAnswered = true;
-          command.receiveResult(new PastContentHandle[] {
-            new GlacierContentHandle(id, version, getLocalNodeHandle(), manifest)
-          });
-        } else {
-          logger.warn("lookupHandles({}): Cannot retrieve manifest", id);
-          haveAnswered = true;
-          command.receiveResult(new PastContentHandle[] { null });
-        }
+    return retriever.retrieveManifest(new VersionKey(policy.storageId(id), version), GlacierTags.LOOKUP_HANDLES).thenApply(manifest -> {
+      if (manifest == null) {
+        logger.warn("lookupHandles({}): Cannot retrieve manifest", id);
+        return new PastContentHandle[] { null };
       }
-      @Override
-      public void receiveException(Exception e) {
-        logger.warn("lookupHandles({}): Exception ", id, e);
-        haveAnswered = true;
-        command.receiveException(e);
-      }
+      logger.debug("lookupHandles({}): received manifest {}, returning handle...", id, manifest);
+      return new PastContentHandle[] {
+        new GlacierContentHandle(id, version, getLocalNodeHandle(), manifest)
+      };
     });
   }
 
   @Override
-  public void lookup(Id id, long version, Continuation<? super PastContent, Exception> command) {
+  public CompletableFuture<PastContent> lookup(Id id, long version) {
     VersionKey versionKey = new VersionKey(policy.storageId(id), version);
     logger.info("lookup({}v{})", id, version);
-    retriever.retrieveObject(versionKey, null, true, GlacierTags.LOOKUP, command);
+    return retriever.retrieveObject(versionKey, null, true, GlacierTags.LOOKUP);
   }
 
-  public void lookup(Id id, boolean cache, Continuation<? super PastContent, Exception> command) {
-    lookup(id, 0, command);
+  @Override
+  public CompletableFuture<PastContent> lookup(Id id, boolean cache) {
+    return lookup(id, 0L);
   }
 
-  public void lookup(Id id, Continuation<? super PastContent, Exception> command) {
-    lookup(id, 0, command);
+  @Override
+  public CompletableFuture<PastContent> lookup(Id id) {
+    return lookup(id, 0L);
   }
 
-  public void fetch(PastContentHandle handle, Continuation<? super PastContent, Exception> command) {
+  @Override
+  public CompletableFuture<PastContent> fetch(PastContentHandle handle) {
     logger.info("fetch({})", handle.getId());
 
     if (!(handle instanceof GlacierContentHandle contentHandle)) {
-      command.receiveException(new GlacierException("Unknown handle type"));
-      return;
+      return CompletableFuture.failedFuture(new GlacierException("Unknown handle type"));
     }
 
     logger.debug("exact: fetch({}v{})", contentHandle.getId(), contentHandle.getVersion());
 
-    retriever.retrieveObject(new VersionKey(policy.storageId(contentHandle.getId()), contentHandle.getVersion()), contentHandle.manifest(), true, GlacierTags.FETCH, command);
+    return retriever.retrieveObject(new VersionKey(policy.storageId(contentHandle.getId()), contentHandle.getVersion()), contentHandle.manifest(), true, GlacierTags.FETCH);
   }
 
   @Override
@@ -301,45 +291,20 @@ public class GlacierImpl implements Glacier, ExpiringPast, VersioningPast, Appli
   public void setContentHandleDeserializer(PastContentHandleDeserializer deserializer) {
   }
 
-  // ----- the future methods of Past and ExpiringPast, on top of the Continuation based ones above -----
+  // ----- the Continuation overloads of VersioningPast, on top of the future methods above -----
 
   @Override
-  public CompletableFuture<Boolean[]> insert(PastContent content) {
-    return Futures.<Boolean[]>call(continuation -> insert(content, continuation));
+  public void lookup(Id id, long version, Continuation<? super PastContent, Exception> command) {
+    Futures.forward(lookup(id, version), command, environment);
   }
 
   @Override
-  public CompletableFuture<Boolean[]> insert(PastContent content, long expiration) {
-    return Futures.<Boolean[]>call(continuation -> insert(content, expiration, continuation));
+  public void lookupHandles(Id id, long version, int num, Continuation<? super PastContentHandle[], Exception> command) {
+    Futures.forward(lookupHandles(id, version, num), command, environment);
   }
 
   @Override
-  public CompletableFuture<List<Outcome<Boolean>>> refresh(Id[] ids, long[] expirations) {
-    return Futures.<Object[]>call(continuation -> refresh(ids, expirations, continuation)).thenApply(RefreshOutcomes::fromArray);
-  }
-
-  @Override
-  public CompletableFuture<PastContent> lookup(Id id) {
-    return Futures.<PastContent>call(continuation -> lookup(id, continuation));
-  }
-
-  @Override
-  public CompletableFuture<PastContent> lookup(Id id, boolean cache) {
-    return Futures.<PastContent>call(continuation -> lookup(id, cache, continuation));
-  }
-
-  @Override
-  public CompletableFuture<PastContentHandle[]> lookupHandles(Id id, int max) {
-    return Futures.<PastContentHandle[]>call(continuation -> lookupHandles(id, max, continuation));
-  }
-
-  @Override
-  public CompletableFuture<PastContentHandle> lookupHandle(Id id, NodeHandle handle) {
-    return Futures.<PastContentHandle>call(continuation -> lookupHandle(id, handle, continuation));
-  }
-
-  @Override
-  public CompletableFuture<PastContent> fetch(PastContentHandle handle) {
-    return Futures.<PastContent>call(continuation -> fetch(handle, continuation));
+  public void refresh(Id[] ids, long[] versions, long[] expirations, Continuation<? super Object[], Exception> command) {
+    Futures.forward(refresh(ids, versions, expirations).thenApply(RefreshOutcomes::toArray), command, environment);
   }
 }

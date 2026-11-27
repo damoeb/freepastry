@@ -1,7 +1,6 @@
 package rice.p2p.glacier.v2;
 
 import java.util.concurrent.CompletableFuture;
-import java.util.ArrayList;
 import java.util.List;
 
 import org.junit.jupiter.api.AfterEach;
@@ -9,7 +8,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import rice.Continuation;
+import rice.Outcome;
 import rice.environment.Environment;
 import rice.p2p.commonapi.Id;
 import rice.p2p.commonapi.NodeHandle;
@@ -68,32 +67,19 @@ class GlacierBulkRefreshTest {
   void aRefreshThatGivesUpAfterReportingSuccessDoesNotAnswerAgain() {
     Id objectId = factory.buildId("object");
     VersionKey versionKey = new VersionKey(objectId, 1);
-    List<Object[]> answers = new ArrayList<>();
-    Continuation<Object[], Exception> command = new Continuation<>() {
-      @Override
-      public void receiveResult(Object[] result) {
-        answers.add(result);
-      }
-
-      @Override
-      public void receiveException(Exception exception) {
-        throw new AssertionError(exception);
-      }
-    };
-    testObj.refresh(new Id[] {objectId}, new long[] {1}, new long[] {env.getTimeSource().currentTimeMillis() + 5000}, command);
+    CompletableFuture<List<Outcome<Boolean>>> answer = testObj.refresh(new Id[] {objectId}, new long[] {1}, new long[] {env.getTimeSource().currentTimeMillis() + 5000});
     GlacierContinuation refresh = scheduler.get(0);
 
     // the holder reports that it refreshed all fragments: the refresh is answered with success
     refresh.syncReceiveResult(new GlacierRefreshCompleteMessage(0, new VersionKey[] {versionKey}, new int[] {NUM_FRAGMENTS}, local, factory.buildId("local"), GlacierTags.REFRESH));
-    assertEquals(1, answers.size());
-    assertEquals(true, answers.get(0)[0]);
+    assertEquals(List.of(new Outcome.Success<Boolean>(true)), answer.getNow(null));
 
-    // the refresh keeps running until it gives up; that must not answer a second time
+    // the refresh keeps running until it gives up; that must not change the answer
     for (int step = 0; step < 100 && !refresh.hasTerminated(); step++)
       refresh.syncTimeoutExpired();
 
     assertTrue(refresh.hasTerminated(), "the refresh should have given up");
-    assertEquals(1, answers.size(), "the refresh was answered again when it gave up");
+    assertEquals(List.of(new Outcome.Success<Boolean>(true)), answer.getNow(null), "the refresh answered differently when it gave up");
   }
 
   @Test

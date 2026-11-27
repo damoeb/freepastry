@@ -37,9 +37,9 @@ advised of the possibility of such damage.
 package rice.p2p.glacier.v2;
 
 import java.util.Arrays;
+import java.util.concurrent.CompletableFuture;
 
 import org.slf4j.Logger;
-import rice.Continuation;
 import rice.Futures;
 import rice.environment.Environment;
 import rice.p2p.commonapi.Id;
@@ -133,54 +133,50 @@ final class GlacierRequestHandler {
        another node. They are answered from the local fragment storage;
        keys that are not stored here get null entries in the response. */
 
-    Futures.forward(fragmentStorage.getObject(fetchMessage.getKey(0)), new Continuation<Object, Exception>() {
-      int currentLookup = 0;
-      Fragment fragment[] = new Fragment[fetchMessage.getNumKeys()];
-      Manifest manifest[] = new Manifest[fetchMessage.getNumKeys()];
+    final Fragment[] fragment = new Fragment[fetchMessage.getNumKeys()];
+    final Manifest[] manifest = new Manifest[fetchMessage.getNumKeys()];
+    Futures.reportUnhandled(lookUpFrom(fetchMessage, 0, fragment, manifest).thenRun(() -> {
       int numFragments = 0, numManifests = 0;
+      for (int i=0; i<fetchMessage.getNumKeys(); i++) {
+        if (fragment[i] != null)
+          numFragments ++;
+        if (manifest[i] != null)
+          numManifests ++;
+      }
+      logger.debug("Returning response with {} fragments, {} manifests ({} queries originally)", numFragments, numManifests, fetchMessage.getNumKeys());
+      router.sendMessage(
+        null,
+        new GlacierDataMessage(fetchMessage.getUID(), fetchMessage.getAllKeys(), fragment, manifest, router.getLocalNodeHandle(), fetchMessage.getSource().getId(), true, fetchMessage.getTag()),
+        fetchMessage.getSource()
+      );
+    }), environment);
+  }
 
-      void returnResponse() {
-        logger.debug("Returning response with {} fragments, {} manifests ({} queries originally)", numFragments, numManifests, fetchMessage.getNumKeys());
-        router.sendMessage(
-          null,
-          new GlacierDataMessage(fetchMessage.getUID(), fetchMessage.getAllKeys(), fragment, manifest, router.getLocalNodeHandle(), fetchMessage.getSource().getId(), true, fetchMessage.getTag()),
-          fetchMessage.getSource()
-        );
-      }
-      @Override
-      public void receiveResult(Object result) {
-        if (result != null) {
-          logger.atInfo().log(() -> "Fragment "+fetchMessage.getKey(currentLookup)+" found ("+result+")");
-          FragmentAndManifest fragmentAndManifest = (FragmentAndManifest) result;
-          fragment[currentLookup] = ((fetchMessage.getRequest() & GlacierFetchMessage.FETCH_FRAGMENT)!=0) ? fragmentAndManifest.getFragment() : null;
-          if (fragment[currentLookup] != null)
-            numFragments ++;
-          manifest[currentLookup] = ((fetchMessage.getRequest() & GlacierFetchMessage.FETCH_MANIFEST)!=0) ? fragmentAndManifest.getManifest() : null;
-          if (manifest[currentLookup] != null)
-            numManifests ++;
-        } else {
-          logger.atInfo().log(() -> "Fragment "+fetchMessage.getKey(currentLookup)+" not found");
-          fragment[currentLookup] = null;
-          manifest[currentLookup] = null;
-        }
+  /**
+   * Reads the requested keys from {@code currentLookup} on, one after the other, into {@code fragment} and
+   * {@code manifest}; a key that is missing or cannot be read gets null entries.
+   */
+  private CompletableFuture<Void> lookUpFrom(final GlacierFetchMessage fetchMessage, final int currentLookup, final Fragment[] fragment, final Manifest[] manifest) {
+    if (currentLookup >= fetchMessage.getNumKeys())
+      return CompletableFuture.completedFuture(null);
 
-        nextLookup();
-      }
-      void nextLookup() {
-        currentLookup ++;
-        if (currentLookup >= fetchMessage.getNumKeys())
-          returnResponse();
-        else
-          Futures.forward(fragmentStorage.getObject(fetchMessage.getKey(currentLookup)), this);
-      }
-      @Override
-      public void receiveException(Exception e) {
-        logger.atWarn().setCause(e).log(() -> "Exception while retrieving fragment "+fetchMessage.getKey(currentLookup)+" (lookup #"+currentLookup+"), e=");
+    return fragmentStorage.getObject(fetchMessage.getKey(currentLookup)).handle((result, failure) -> {
+      if (failure != null) {
+        logger.atWarn().setCause(Futures.unwrap(failure)).log(() -> "Exception while retrieving fragment "+fetchMessage.getKey(currentLookup)+" (lookup #"+currentLookup+"), e=");
         fragment[currentLookup] = null;
         manifest[currentLookup] = null;
-        nextLookup();
+      } else if (result != null) {
+        logger.atInfo().log(() -> "Fragment "+fetchMessage.getKey(currentLookup)+" found ("+result+")");
+        FragmentAndManifest fragmentAndManifest = (FragmentAndManifest) result;
+        fragment[currentLookup] = ((fetchMessage.getRequest() & GlacierFetchMessage.FETCH_FRAGMENT)!=0) ? fragmentAndManifest.getFragment() : null;
+        manifest[currentLookup] = ((fetchMessage.getRequest() & GlacierFetchMessage.FETCH_MANIFEST)!=0) ? fragmentAndManifest.getManifest() : null;
+      } else {
+        logger.atInfo().log(() -> "Fragment "+fetchMessage.getKey(currentLookup)+" not found");
+        fragment[currentLookup] = null;
+        manifest[currentLookup] = null;
       }
-    });
+      return null;
+    }).thenCompose(_ -> lookUpFrom(fetchMessage, currentLookup + 1, fragment, manifest));
   }
 
   /**
@@ -216,23 +212,20 @@ final class GlacierRequestHandler {
 
           FragmentAndManifest fragmentAndManifest = new FragmentAndManifest(thisFragment, thisManifest);
 
-          Futures.forward(fragmentStorage.store(thisKey, new FragmentMetadata(thisManifest.getExpiration(), 0, environment.getTimeSource().currentTimeMillis()), fragmentAndManifest), new Continuation<Object, Exception>() {
-              @Override
-              public void receiveResult(Object result) {
-                logger.info("Stored OK, sending receipt: {}", thisKey);
+          Futures.reportUnhandled(fragmentStorage.store(thisKey, new FragmentMetadata(thisManifest.getExpiration(), 0, environment.getTimeSource().currentTimeMillis()), fragmentAndManifest).handle((_, failure) -> {
+            if (failure != null) {
+              logger.warn("receiveException({}) while storing a fragment -- unexpected, ignored (key={})", Futures.unwrap(failure), thisKey);
+              return null;
+            }
+            logger.info("Stored OK, sending receipt: {}", thisKey);
 
-                router.sendMessage(
-                  null,
-                  new GlacierResponseMessage(dataMessage.getUID(), thisKey, true, thisManifest.getExpiration(), neighborhood.getResponsibleRange().containsId(locator.getFragmentLocation(thisKey)), router.getLocalNodeHandle(), dataMessage.getSource().getId(), true, dataMessage.getTag()),
-                  dataMessage.getSource()
-                );
-              }
-
-              @Override
-              public void receiveException(Exception e) {
-                logger.warn("receiveException({}) while storing a fragment -- unexpected, ignored (key={})", e, thisKey);
-              }
-            });
+            router.sendMessage(
+              null,
+              new GlacierResponseMessage(dataMessage.getUID(), thisKey, true, thisManifest.getExpiration(), neighborhood.getResponsibleRange().containsId(locator.getFragmentLocation(thisKey)), router.getLocalNodeHandle(), dataMessage.getSource().getId(), true, dataMessage.getTag()),
+              dataMessage.getSource()
+            );
+            return null;
+          }), environment);
         } else {
           logger.warn("We already have a fragment with this key! -- discarding");
           continue;
@@ -286,10 +279,10 @@ final class GlacierRequestHandler {
    * confirms the update to the sender.
    */
   private void replaceManifest(final GlacierDataMessage dataMessage, final FragmentKey thisKey, final Manifest thisManifest, final FragmentMetadata metadata) {
-    Futures.forward(fragmentStorage.getObject(thisKey), new Continuation<Object, Exception>() {
-      @Override
-      public void receiveResult(Object received) {
-        if (received instanceof FragmentAndManifest fragmentAndManifest) {
+    Futures.reportUnhandled(fragmentStorage.getObject(thisKey).handle((received, failure) -> {
+        if (failure != null) {
+          logger.warn("Cannot retrieve FAM for {}: ", thisKey, Futures.unwrap(failure));
+        } else if (received instanceof FragmentAndManifest fragmentAndManifest) {
 
           logger.debug("Got FAM for {}, now replacing old manifest with new one...", thisKey);
 
@@ -307,33 +300,31 @@ final class GlacierRequestHandler {
 
           if (fault == null) {
             fragmentAndManifest.replaceManifest(thisManifest);
-            Futures.forward(fragmentStorage.store(thisKey, new FragmentMetadata(thisManifest.getExpiration(), ((metadata == null) ? 0 : metadata.currentExpiration()), environment.getTimeSource().currentTimeMillis()), fragmentAndManifest), new Continuation<Object, Exception>() {
-                @Override
-                public void receiveResult(Object result) {
-                  logger.debug("Old manifest for {} replaced OK, sending receipt", thisKey);
-                  router.sendMessage(
-                    null,
-                    new GlacierResponseMessage(dataMessage.getUID(), thisKey, true, thisManifest.getExpiration(), true, router.getLocalNodeHandle(), dataMessage.getSource().getId(), true, dataMessage.getTag()),
-                    dataMessage.getSource()
-                  );
-                }
-                @Override
-                public void receiveException(Exception e) {
-                  logger.warn("Cannot store refreshed manifest: ", e);
-                }
-              });
+            storeReplacedManifest(dataMessage, thisKey, thisManifest, metadata, fragmentAndManifest);
           } else {
             logger.warn(fault);
           }
         } else {
           logger.warn("Fragment store returns something other than a FAM: {}", received);
         }
+        return null;
+    }), environment);
+  }
+
+  private void storeReplacedManifest(final GlacierDataMessage dataMessage, final FragmentKey thisKey, final Manifest thisManifest, final FragmentMetadata metadata, FragmentAndManifest fragmentAndManifest) {
+    Futures.reportUnhandled(fragmentStorage.store(thisKey, new FragmentMetadata(thisManifest.getExpiration(), ((metadata == null) ? 0 : metadata.currentExpiration()), environment.getTimeSource().currentTimeMillis()), fragmentAndManifest).handle((_, failure) -> {
+      if (failure != null) {
+        logger.warn("Cannot store refreshed manifest: ", Futures.unwrap(failure));
+        return null;
       }
-      @Override
-      public void receiveException(Exception e) {
-        logger.warn("Cannot retrieve FAM for {}: ", thisKey, e);
-      }
-    });
+      logger.debug("Old manifest for {} replaced OK, sending receipt", thisKey);
+      router.sendMessage(
+        null,
+        new GlacierResponseMessage(dataMessage.getUID(), thisKey, true, thisManifest.getExpiration(), true, router.getLocalNodeHandle(), dataMessage.getSource().getId(), true, dataMessage.getTag()),
+        dataMessage.getSource()
+      );
+      return null;
+    }), environment);
   }
 
   /**
@@ -341,51 +332,32 @@ final class GlacierRequestHandler {
    * and stores it.
    */
   private void fetchSyncedFragment(final FragmentKey thisKey, final Manifest thisManifest) {
-    retriever.rateLimitedRetrieveFragment(thisKey, thisManifest, GlacierTags.SYNC_FETCH, new GlacierContinuation() {
-      @Override
-      public String toString() {
-        return "Fetch synced fragment: "+thisKey;
-      }
-      @Override
-      public void receiveResult(Object received) {
-        if (received instanceof Fragment fragment) {
-          if (!fragmentStorage.exists(thisKey)) {
-            logger.info("Received fragment {} (from primary) matches existing manifest, storing...", thisKey);
-
-            FragmentAndManifest fragmentAndManifest = new FragmentAndManifest(fragment, thisManifest);
-
-            Futures.forward(fragmentStorage.store(thisKey, new FragmentMetadata(thisManifest.getExpiration(), 0, environment.getTimeSource().currentTimeMillis()), fragmentAndManifest), new Continuation<Object, Exception>() {
-                @Override
-                public void receiveResult(Object result) {
-                  logger.debug("Recovered fragment stored OK");
-                }
-                @Override
-                public void receiveException(Exception e) {
-                  logger.warn("receiveException({}) while storing a fragment with existing manifest (key={})", e, thisKey);
-                }
-              });
-          } else {
-            logger.warn("Received fragment {}, but it already exists in the fragment store", thisKey);
-          }
-        } else {
-          logger.warn("FS received something other than a fragment: {}", received);
-        }
-      }
-      @Override
-      public void receiveException(Exception e) {
-        if (e instanceof GlacierNotEnoughFragmentsException notEnoughFragments) {
+    Futures.reportUnhandled(retriever.rateLimitedRetrieveFragment(thisKey, thisManifest, GlacierTags.SYNC_FETCH).handle((fragment, failure) -> {
+      if (failure != null) {
+        Throwable cause = Futures.unwrap(failure);
+        if (cause instanceof GlacierNotEnoughFragmentsException notEnoughFragments) {
           logger.atInfo().log(() -> "Not enough fragments to reconstruct "+thisKey+": "+notEnoughFragments.getChecked()+"/"+numFragments+" checked, "+notEnoughFragments.getFound()+" found, "+numSurvivors+" needed");
         } else {
-          logger.warn("Exception while recovering synced fragment {}: ", thisKey, e);
+          logger.warn("Exception while recovering synced fragment {}: ", thisKey, cause);
         }
+        return null;
+      }
+      if (fragmentStorage.exists(thisKey)) {
+        logger.warn("Received fragment {}, but it already exists in the fragment store", thisKey);
+        return null;
+      }
+      logger.info("Received fragment {} (from primary) matches existing manifest, storing...", thisKey);
 
-        terminate();
-      }
-      @Override
-      public void timeoutExpired() {
-        logger.warn("Timeout while fetching synced fragment {} -- aborted", thisKey);
-        terminate();
-      }
-    });
+      FragmentAndManifest fragmentAndManifest = new FragmentAndManifest(fragment, thisManifest);
+
+      Futures.reportUnhandled(fragmentStorage.store(thisKey, new FragmentMetadata(thisManifest.getExpiration(), 0, environment.getTimeSource().currentTimeMillis()), fragmentAndManifest).handle((_, storeFailure) -> {
+        if (storeFailure != null)
+          logger.warn("receiveException({}) while storing a fragment with existing manifest (key={})", Futures.unwrap(storeFailure), thisKey);
+        else
+          logger.debug("Recovered fragment stored OK");
+        return null;
+      }), environment);
+      return null;
+    }), environment);
   }
 }

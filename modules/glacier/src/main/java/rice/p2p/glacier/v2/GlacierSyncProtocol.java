@@ -41,7 +41,6 @@ import java.util.Iterator;
 import java.util.List;
 
 import org.slf4j.Logger;
-import rice.Continuation;
 import rice.Futures;
 import rice.environment.Environment;
 import rice.p2p.commonapi.Endpoint;
@@ -140,7 +139,7 @@ final class GlacierSyncProtocol {
           logger.info("Range response (offset: {}): {}, original={}", offset, refreshResponseMessage.getCommonRange(), originalRange);
 
           final IdSet keySet = fragmentStorage.scan();
-          Futures.forward(endpoint.process(() -> {
+          Futures.reportUnhandled(endpoint.<FragmentBloomFilter>process(() -> {
             FragmentBloomFilter bloomFilter = new FragmentBloomFilter((2*keySet.numElements()+5)*config.syncBloomFilterBitsPerKey(), config.syncBloomFilterNumHashes(), environment.getRandomSource());
             Iterator<Id> iter = keySet.getIterator();
 
@@ -162,28 +161,24 @@ final class GlacierSyncProtocol {
             }
 
             return bloomFilter;
-          }), new Continuation<FragmentBloomFilter, Exception>() {
-            @Override
-            public void receiveResult(FragmentBloomFilter result) {
-              if (result != null) {
-                FragmentBloomFilter bloomFilter = (FragmentBloomFilter) result;
-                logger.debug("Got {}", bloomFilter);
-                logger.atInfo().log(() -> keySet.numElements()+" keys added, sending sync request...");
+          }).handle((bloomFilter, failure) -> {
+            if (failure != null) {
+              Throwable cause = Futures.unwrap(failure);
+              logger.warn("Exception while processing range response: {} -- discarding request", cause, cause);
+            } else if (bloomFilter != null) {
+              logger.debug("Got {}", bloomFilter);
+              logger.atInfo().log(() -> keySet.numElements()+" keys added, sending sync request...");
 
-                router.sendMessage(
-                  null,
-                  new GlacierSyncMessage(scheduler.getUID(), refreshResponseMessage.getCommonRange(), offset, bloomFilter, router.getLocalNodeHandle(), refreshResponseMessage.getSource().getId(), GlacierTags.SYNC),
-                  refreshResponseMessage.getSource()
-                );
-              } else {
-                logger.warn("While processing range response: Result is of unknown type: {} -- discarding request", result);
-              }
+              router.sendMessage(
+                null,
+                new GlacierSyncMessage(scheduler.getUID(), refreshResponseMessage.getCommonRange(), offset, bloomFilter, router.getLocalNodeHandle(), refreshResponseMessage.getSource().getId(), GlacierTags.SYNC),
+                refreshResponseMessage.getSource()
+              );
+            } else {
+              logger.warn("While processing range response: Result is of unknown type: {} -- discarding request", bloomFilter);
             }
-            @Override
-            public void receiveException(Exception e) {
-              logger.warn("Exception while processing range response: {} -- discarding request", e, e);
-            }
-          }, endpoint.getEnvironment());
+            return null;
+          }), endpoint.getEnvironment());
         } else {
           logger.warn("Unknown result in sync continuation: {} -- discarded", received);
         }
@@ -288,7 +283,8 @@ final class GlacierSyncProtocol {
 
     logger.info("Sending {} fragments to {}", missing.size(), syncMessage.getSource().getId());
 
-    Futures.forward(fragmentStorage.getObject(missing.get(0)), new Continuation<Object, Exception>() {
+    /* Reads the missing fragments one after the other, and sends their manifests in packets */
+    final class ManifestSender {
       int currentLookup = 0;
       int manifestIndex = 0;
       final int numLookups = missing.size();
@@ -296,8 +292,17 @@ final class GlacierSyncProtocol {
       Fragment[] fragments = new Fragment[Math.min(numLookups, config.manifestAggregationFactor())];
       FragmentKey[] keys = new FragmentKey[Math.min(numLookups, config.manifestAggregationFactor())];
 
-      @Override
-      public void receiveResult(Object result) {
+      void lookUp() {
+        Futures.reportUnhandled(fragmentStorage.getObject(missing.get(currentLookup)).handle((result, failure) -> {
+          if (failure != null)
+            logger.atWarn().log(() -> "SYN2: Exception while retrieving fragment "+missing.get(currentLookup)+", e="+Futures.unwrap(failure)+" -- canceled SYN");
+          else
+            send(result);
+          return null;
+        }), environment);
+      }
+
+      void send(Object result) {
         final FragmentKey thisKey = (FragmentKey) missing.get(currentLookup);
 
         if (result == null) {
@@ -341,13 +346,11 @@ final class GlacierSyncProtocol {
         }
 
         if (currentLookup < numLookups)
-          Futures.forward(fragmentStorage.getObject(missing.get(currentLookup)), this);
+          lookUp();
       }
-      @Override
-      public void receiveException(Exception e) {
-        logger.atWarn().log(() -> "SYN2: Exception while retrieving fragment "+missing.get(currentLookup)+", e="+e+" -- canceled SYN");
-      }
-    });
+    }
+
+    new ManifestSender().lookUp();
   }
 
   /**

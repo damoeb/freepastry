@@ -43,13 +43,11 @@ import java.util.Iterator;
 import java.util.concurrent.CompletableFuture;
 
 import org.slf4j.Logger;
-import rice.Continuation;
 import rice.Futures;
 import rice.environment.Environment;
 import rice.p2p.commonapi.Id;
 import rice.p2p.commonapi.IdFactory;
 import rice.p2p.glacier.FragmentKey;
-import rice.p2p.glacier.GlacierException;
 import rice.p2p.glacier.FragmentKeySet;
 import rice.p2p.glacier.VersionKey;
 import rice.p2p.glacier.v2.messaging.GlacierDataMessage;
@@ -111,6 +109,13 @@ final class GlacierDebugCommands {
 
   private String awaitDebugResult(CompletableFuture<String> result, long timeoutMillis) {
     return DebugCommandHandler.await(result, environment.getSelectorManager(), timeoutMillis);
+  }
+
+  /**
+   * Completes {@code reply} with "result(...)" or "exception(...)" once {@code operation} completes.
+   */
+  private static void reportTo(CompletableFuture<?> operation, final CompletableFuture<String> reply) {
+    var _ = operation.whenComplete((result, failure) -> reply.complete((failure == null) ? "result("+result+")" : "exception("+Futures.unwrap(failure)+")"));
   }
 
   @SuppressWarnings("StringSplitter") // splits debug command arguments; dropping trailing empty ones is intended
@@ -192,12 +197,7 @@ final class GlacierDebugCommands {
 
       while (iter.hasNext()) {
         FragmentKey thisKey = (FragmentKey) iter.next();
-        Futures.forward(fragmentStorage.unstore(thisKey), new Continuation<Object, Exception>() {
-          @Override
-          public void receiveResult(Object result) {}
-          @Override
-          public void receiveException(Exception e) {}
-        });
+        var _ = fragmentStorage.unstore(thisKey);
       }
 
       return keyset.numElements()+ " objects deleted\n";
@@ -212,16 +212,7 @@ final class GlacierDebugCommands {
       long expiration = environment.getTimeSource().currentTimeMillis() + Long.parseLong(expirationArg);
 
       final CompletableFuture<String> reply = new CompletableFuture<String>();
-      inserter.refresh(new Id[] { id }, new long[] { 0 }, new long[] { expiration }, new Continuation<Object, Exception>() {
-        @Override
-        public void receiveResult(Object result) {
-          reply.complete("result("+result+")");
-        }
-        @Override
-        public void receiveException(Exception e) {
-          reply.complete("exception("+e+")");
-        }
-      });
+      reportTo(inserter.refresh(new Id[] { id }, new long[] { 0 }, new long[] { expiration }), reply);
 
       return "refresh("+id+", "+expiration+")="+awaitDebugResult(reply, DEBUG_COMMAND_TIMEOUT);
     }
@@ -235,27 +226,29 @@ final class GlacierDebugCommands {
 
       result.append(neighborStorage.scan().numElements()+ " neighbor(s)\n");
 
-      Continuation<Object, Exception> continuation = new Continuation<Object, Exception>() {
+      /* Reads the neighbors one after the other */
+      final class NeighborLister {
         Id currentLookup;
-        @Override
-        public void receiveResult(Object received) {
+        void receiveResult(Object received) {
           if (received != null)
             result.append(currentLookup.toStringFull() + " " + (((Long)received).longValue() - now) + "\n");
 
           if (iter.hasNext()) {
             currentLookup = (Id) iter.next();
-            Futures.forward(neighborStorage.getObject(currentLookup), this);
+            Futures.reportUnhandled(neighborStorage.getObject(currentLookup).handle((next, failure) -> {
+              if (failure == null)
+                receiveResult(next);
+              else
+                reply.complete("Exception: "+Futures.unwrap(failure));
+              return null;
+            }), environment);
           } else {
             reply.complete("OK");
           }
         }
-        @Override
-        public void receiveException(Exception e) {
-          reply.complete("Exception: "+e);
-        }
-      };
+      }
 
-      continuation.receiveResult(null);
+      new NeighborLister().receiveResult(null);
       String outcome = awaitDebugResult(reply, DEBUG_COMMAND_TIMEOUT);
       // the StringBuffer is synchronized, and complete() happens-after the last append
       result.append(outcome+"\n");
@@ -287,31 +280,16 @@ final class GlacierDebugCommands {
       for (int i=0; i<numObjects; i++) {
         final Id randomID = factory.buildRandomId(environment.getRandomSource());
         result = result + randomID.toStringFull() + "\n";
-        Continuation<Object, Exception> prev = trafficShaper.enqueue(new VersionKey(randomID, 0), new Continuation.SimpleContinuation() {
-          @Override
-          public void receiveResult(Object received) {
-            inserter.insert(
-              new DebugContent(randomID, false, 0, new byte[] {}),
-              environment.getTimeSource().currentTimeMillis() + lifetime,
-              new Continuation<Object, Exception>() {
-                @Override
-                public void receiveResult(Object result) {
-                }
-                @Override
-                public void receiveException(Exception e) {
-                }
-              });
-          }
-          @Override
-          public void receiveException(Exception e) {
+        var _ = trafficShaper.enqueue(new VersionKey(randomID, 0), "insert").handle((_, failure) -> {
+          if (failure != null) {
             /* Displaced by a newer job for the same key: drop this insert instead of running it unshaped */
             displaced.incrementAndGet();
-            logger.warn("Debug insert of {} dropped", randomID.toStringFull(), e);
+            logger.warn("Debug insert of {} dropped", randomID.toStringFull(), Futures.unwrap(failure));
+          } else {
+            var _ = inserter.insert(new DebugContent(randomID, false, 0, new byte[] {}), environment.getTimeSource().currentTimeMillis() + lifetime);
           }
+          return null;
         });
-
-        if (prev != null)
-          prev.receiveException(new GlacierException("Key collision in traffic shaper (insert)"));
       }
 
       int dropped = displaced.get();
@@ -326,16 +304,7 @@ final class GlacierDebugCommands {
       FragmentKey id = new FragmentKey(versionKey, Integer.parseInt(versionKeyParts[2]));
 
       final CompletableFuture<String> reply = new CompletableFuture<String>();
-      Futures.forward(fragmentStorage.unstore(id), new Continuation<Object, Exception>() {
-        @Override
-        public void receiveResult(Object result) {
-          reply.complete("result("+result+")");
-        }
-        @Override
-        public void receiveException(Exception e) {
-          reply.complete("exception("+e+")");
-        }
-      });
+      reportTo(fragmentStorage.unstore(id), reply);
 
       return "delete("+id+")="+awaitDebugResult(reply, DEBUG_COMMAND_TIMEOUT);
     }
@@ -400,18 +369,13 @@ final class GlacierDebugCommands {
       VersionKey versionKey = new VersionKey(key, version);
 
       final CompletableFuture<String> reply = new CompletableFuture<String>();
-      retriever.retrieveManifest(versionKey, GlacierTags.DEBUG, new Continuation<Object, Exception>() {
-        @Override
-        public void receiveResult(Object result) {
-          if (result instanceof Manifest manifest)
-            reply.complete(manifest.toStringFull());
-          else
-            reply.complete("result("+result+")");
-        }
-        @Override
-        public void receiveException(Exception e) {
-          reply.complete("exception("+e+")");
-        }
+      var _ = retriever.retrieveManifest(versionKey, GlacierTags.DEBUG).whenComplete((manifest, failure) -> {
+        if (failure != null)
+          reply.complete("exception("+Futures.unwrap(failure)+")");
+        else if (manifest != null)
+          reply.complete(manifest.toStringFull());
+        else
+          reply.complete("result(null)");
       });
 
       return "manifest("+versionKey+")="+awaitDebugResult(reply, DEBUG_COMMAND_TIMEOUT);
@@ -426,20 +390,18 @@ final class GlacierDebugCommands {
       final FragmentMetadata metadata = (FragmentMetadata) fragmentStorage.getMetadata(id);
 
       final CompletableFuture<String> reply = new CompletableFuture<String>();
-      Futures.forward(fragmentStorage.getObject(id), new Continuation<Object, Exception>() {
-        @Override
-        public void receiveResult(Object result) {
+      Futures.reportUnhandled(fragmentStorage.getObject(id).handle((result, failure) -> {
+          if (failure != null) {
+            reply.complete("exception("+Futures.unwrap(failure)+")");
+            return null;
+          }
           FragmentAndManifest fragmentAndManifest = (FragmentAndManifest) result;
           reply.complete("OK\n\nFragment: "+fragmentAndManifest.getFragment().getPayload().length+" bytes, Hash=["+dump(HashUtils.hash(fragmentAndManifest.getFragment().getPayload()), false)+"], ID="+id.fragmentId()+"\n\nValidation: " +
                    (fragmentAndManifest.getManifest().validatesFragment(fragmentAndManifest.getFragment(), id.fragmentId(), environment.getLogManager().getLogger(Manifest.class, instance)) ? "OK" : "FAIL") + "\n\n" +
                    fragmentAndManifest.getManifest().toStringFull()+"\n\nMetadata:\n - Stored since: "+metadata.storedSince()+
                    "\n - Current expiration: "+metadata.currentExpiration()+"\n - Previous expiration: "+metadata.previousExpiration()+"\n");
-        }
-        @Override
-        public void receiveException(Exception e) {
-          reply.complete("exception("+e+")");
-        }
-      });
+          return null;
+      }), environment);
 
       return "retrieve("+id+")="+awaitDebugResult(reply, DEBUG_COMMAND_TIMEOUT);
     }
@@ -455,11 +417,20 @@ final class GlacierDebugCommands {
       final CompletableFuture<String> reply = new CompletableFuture<String>();
       if (iter.hasNext()) {
         final FragmentKey thisKey = (FragmentKey) iter.next();
-        Futures.forward(fragmentStorage.getObject(thisKey), new Continuation<Object, Exception>() {
+        /* Reads and checks the fragments one after the other */
+        final class Validation {
           FragmentKey currentKey = thisKey;
           int totalChecks = 1, totalFailures = 0;
-          @Override
-          public void receiveResult(Object received) {
+          void check() {
+            Futures.reportUnhandled(fragmentStorage.getObject(currentKey).handle((received, failure) -> {
+              if (failure == null)
+                receiveResult(received);
+              else
+                receiveException(Futures.unwrap(failure));
+              return null;
+            }), environment);
+          }
+          void receiveResult(Object received) {
             if (received instanceof FragmentAndManifest fragmentAndManifest) {
               boolean success = fragmentAndManifest.getManifest().validatesFragment(fragmentAndManifest.getFragment(), currentKey.fragmentId(), environment.getLogManager().getLogger(Manifest.class, instance));
               if (!success)
@@ -472,8 +443,7 @@ final class GlacierDebugCommands {
             }
             advance();
           }
-          @Override
-          public void receiveException(Exception e) {
+          void receiveException(Throwable e) {
             totalFailures ++;
             result.append(currentKey.toStringFull()+" EXC: "+e+"\n");
             advance();
@@ -482,7 +452,7 @@ final class GlacierDebugCommands {
             if (iter.hasNext()) {
               currentKey = (FragmentKey) iter.next();
               totalChecks ++;
-              Futures.forward(fragmentStorage.getObject(currentKey), this);
+              check();
             } else {
               if (totalFailures == 0)
                 reply.complete("OK ("+totalChecks+" fragments checked)");
@@ -490,7 +460,9 @@ final class GlacierDebugCommands {
                 reply.complete("FAIL, "+totalFailures+"/"+totalChecks+" fragments damaged");
             }
           }
-        });
+        }
+
+        new Validation().check();
 
         return "validate="+awaitDebugResult(reply, DEBUG_COMMAND_TIMEOUT)+"\n\n"+result.toString();
       }

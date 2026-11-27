@@ -39,7 +39,6 @@ package rice.p2p.glacier.v2;
 import java.util.Iterator;
 
 import org.slf4j.Logger;
-import rice.Continuation;
 import rice.Futures;
 import rice.environment.Environment;
 import rice.p2p.commonapi.Id;
@@ -121,16 +120,13 @@ final class GlacierMaintenance {
               candidates ++;
               if (doneSoFar < config.garbageCollectionMaxFragmentsPerRun()) {
                 doneSoFar ++;
-                trash.deleteFragment(thisKey, new Continuation<Object, Exception>() {
-                  @Override
-                  public void receiveResult(Object result) {
-                    logger.atInfo().log(() -> "GC collected "+thisKey.toStringFull()+", expired "+(now-metadata.currentExpiration())+" msec ago");
-                  }
-                  @Override
-                  public void receiveException(Exception e) {
+                Futures.reportUnhandled(trash.deleteFragment(thisKey).handle((_, failure) -> {
+                  if (failure != null)
                     logger.atDebug().log(() -> "GC cannot collect "+thisKey.toStringFull());
-                  }
-                });
+                  else
+                    logger.atInfo().log(() -> "GC collected "+thisKey.toStringFull()+", expired "+(now-metadata.currentExpiration())+" msec ago");
+                  return null;
+                }), environment);
               }
             }
           } else {
@@ -249,72 +245,52 @@ final class GlacierMaintenance {
    * this node is responsible for but does not have.
    */
   private void fetchMissingFragments(final VersionKey thisVKey, int localFragmentID, final IdSet fragments) {
-    Futures.forward(fragmentStorage.getObject(new FragmentKey(thisVKey, localFragmentID)), new Continuation<Object, Exception>() {
-      @Override
-      public void receiveResult(Object result) {
-        if (result instanceof FragmentAndManifest fragmentAndManifest) {
-          final Manifest thisManifest = fragmentAndManifest.getManifest();
+    Futures.reportUnhandled(fragmentStorage.getObject(new FragmentKey(thisVKey, localFragmentID)).handle((result, failure) -> {
+      if (failure != null) {
+        logger.warn("Local scan: Cannot retrieve {} from local store, exception e=", thisVKey, Futures.unwrap(failure));
+      } else if (result instanceof FragmentAndManifest fragmentAndManifest) {
+        final Manifest thisManifest = fragmentAndManifest.getManifest();
 
-          for (int i=0; i<numFragments; i++) {
-            final FragmentKey thisKey = new FragmentKey(thisVKey, i);
-            if (neighborhood.getResponsibleRange().containsId(locator.getFragmentLocation(thisKey))) {
-              if (!fragments.isMemberId(thisKey)) {
-                logger.debug("Local scan: Sending query for {}", thisKey);
-                recoverFragment(thisKey, thisManifest);
-              }
+        for (int i=0; i<numFragments; i++) {
+          final FragmentKey thisKey = new FragmentKey(thisVKey, i);
+          if (neighborhood.getResponsibleRange().containsId(locator.getFragmentLocation(thisKey))) {
+            if (!fragments.isMemberId(thisKey)) {
+              logger.debug("Local scan: Sending query for {}", thisKey);
+              recoverFragment(thisKey, thisManifest);
             }
           }
-        } else {
-          logger.warn("Local scan: Cannot retrieve {} from local store, received o={}", thisVKey, result);
         }
+      } else {
+        logger.warn("Local scan: Cannot retrieve {} from local store, received o={}", thisVKey, result);
       }
-      @Override
-      public void receiveException(Exception e) {
-        logger.warn("Local scan: Cannot retrieve {} from local store, exception e=", thisVKey, e);
-      }
-    });
+      return null;
+    }), environment);
   }
 
   /**
    * Fetches one missing fragment through the traffic shaper, and stores it with the existing manifest.
    */
   private void recoverFragment(final FragmentKey thisKey, final Manifest thisManifest) {
-    retriever.rateLimitedRetrieveFragment(thisKey, thisManifest, GlacierTags.LOCAL_SCAN, new GlacierContinuation() {
-      @Override
-      public String toString() {
-        return "Local scan: Fetch fragment: "+thisKey;
+    Futures.reportUnhandled(retriever.rateLimitedRetrieveFragment(thisKey, thisManifest, GlacierTags.LOCAL_SCAN).handle((fragment, failure) -> {
+      if (failure != null) {
+        logger.warn("Local scan: Exception while recovering synced fragment {}: ", thisKey, Futures.unwrap(failure));
+        return null;
       }
-      @Override
-      public void receiveResult(Object received) {
-        if (received instanceof Fragment fragment) {
-          logger.info("Local scan: Received fragment {} (from primary) matches existing manifest, storing...", thisKey);
+      logger.info("Local scan: Received fragment {} (from primary) matches existing manifest, storing...", thisKey);
+      storeRecoveredFragment(thisKey, fragment, thisManifest);
+      return null;
+    }), environment);
+  }
 
-          FragmentAndManifest fragmentAndManifest = new FragmentAndManifest(fragment, thisManifest);
+  private void storeRecoveredFragment(final FragmentKey thisKey, Fragment fragment, final Manifest thisManifest) {
+    FragmentAndManifest fragmentAndManifest = new FragmentAndManifest(fragment, thisManifest);
 
-          Futures.forward(fragmentStorage.store(thisKey, new FragmentMetadata(thisManifest.getExpiration(), 0, environment.getTimeSource().currentTimeMillis()), fragmentAndManifest), new Continuation<Object, Exception>() {
-              @Override
-              public void receiveResult(Object result) {
-                logger.debug("Local scan: Recovered fragment stored OK");
-              }
-              @Override
-              public void receiveException(Exception e) {
-                logger.warn("Local scan: receiveException({}) while storing a fragment with existing manifest (key={})", e, thisKey);
-              }
-            });
-        } else {
-          logger.warn("Local scan: FS received something other than a fragment: {}", received);
-        }
-      }
-      @Override
-      public void receiveException(Exception e) {
-        logger.warn("Local scan: Exception while recovering synced fragment {}: ", thisKey, e);
-        terminate();
-      }
-      @Override
-      public void timeoutExpired() {
-        logger.warn("Local scan: Timeout while fetching synced fragment {} -- aborted", thisKey);
-        terminate();
-      }
-    });
+    Futures.reportUnhandled(fragmentStorage.store(thisKey, new FragmentMetadata(thisManifest.getExpiration(), 0, environment.getTimeSource().currentTimeMillis()), fragmentAndManifest).handle((_, failure) -> {
+      if (failure != null)
+        logger.warn("Local scan: receiveException({}) while storing a fragment with existing manifest (key={})", Futures.unwrap(failure), thisKey);
+      else
+        logger.debug("Local scan: Recovered fragment stored OK");
+      return null;
+    }), environment);
   }
 }

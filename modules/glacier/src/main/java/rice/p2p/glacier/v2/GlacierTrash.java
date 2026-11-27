@@ -36,9 +36,10 @@ advised of the possibility of such damage.
 *******************************************************************************/
 package rice.p2p.glacier.v2;
 
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 
 import org.slf4j.Logger;
-import rice.Continuation;
 import rice.Futures;
 import rice.p2p.commonapi.Id;
 import rice.p2p.glacier.FragmentKey;
@@ -62,77 +63,69 @@ class GlacierTrash {
     this.trashStorage = null;
   }
 
-  void deleteFragment(final Id fragmentKey, final Continuation<? super Boolean, Exception> command) {
-    if (trashStorage != null) {
-      logger.atInfo().log(() -> "Moving fragment "+fragmentKey.toStringFull()+" to trash");
-      Futures.forward(fragmentStorage.getObject(fragmentKey), new Continuation<Object, Exception>() {
-        @Override
-        public void receiveResult(Object result) {
-          logger.atDebug().log(() -> "Fragment "+fragmentKey.toStringFull()+" retrieved, storing in trash");
-          if (result != null) {
-            moveToTrash(fragmentKey, result, command);
-          } else {
-            receiveException(new GlacierException("Move to trash: Fragment "+fragmentKey+" does not exist?!?"));
-          }
-        }
-        @Override
-        public void receiveException(Exception e) {
-          logger.warn("Cannot retrieve fragment {} for deletion: e=", fragmentKey, e);
-          command.receiveException(new GlacierException("Cannot retrieve fragment "+fragmentKey+" for deletion"));
-        }
-      });
-    } else {
+  /**
+   * @return completed by the storage with the result of removing the fragment; failed with a GlacierException if
+   *     the fragment cannot be read to move it to the trash
+   */
+  CompletableFuture<Boolean> deleteFragment(final Id fragmentKey) {
+    if (trashStorage == null) {
       logger.atInfo().log(() -> "Deleting fragment "+fragmentKey.toStringFull());
-      Futures.forward(fragmentStorage.unstore(fragmentKey), command);
+      return fragmentStorage.unstore(fragmentKey);
     }
+
+    logger.atInfo().log(() -> "Moving fragment "+fragmentKey.toStringFull()+" to trash");
+    return fragmentStorage.getObject(fragmentKey).handle((result, failure) -> {
+      Throwable cause = (failure != null) ? Futures.unwrap(failure) : null;
+      if (cause == null) {
+        logger.atDebug().log(() -> "Fragment "+fragmentKey.toStringFull()+" retrieved, storing in trash");
+        if (result != null)
+          return result;
+        cause = new GlacierException("Move to trash: Fragment "+fragmentKey+" does not exist?!?");
+      }
+      logger.warn("Cannot retrieve fragment {} for deletion: e=", fragmentKey, cause);
+      throw new CompletionException(new GlacierException("Cannot retrieve fragment "+fragmentKey+" for deletion"));
+    }).thenCompose(fragmentAndManifest -> moveToTrash(fragmentKey, fragmentAndManifest));
   }
 
   /**
    * Stores a fragment in the trash, then removes it from the fragment storage.
    */
-  private void moveToTrash(final Id fragmentKey, Object fragmentAndManifest, final Continuation<? super Boolean, Exception> command) {
-    Futures.forward(trashStorage.store(fragmentKey, null, fragmentAndManifest), new Continuation<Object, Exception>() {
-      @Override
-      public void receiveResult(Object result) {
-        logger.atDebug().log(() -> "Deleting fragment "+fragmentKey.toStringFull());
-        Futures.forward(fragmentStorage.unstore(fragmentKey), command);
+  private CompletableFuture<Boolean> moveToTrash(final Id fragmentKey, Object fragmentAndManifest) {
+    return trashStorage.store(fragmentKey, null, fragmentAndManifest).handle((_, failure) -> {
+      if (failure != null) {
+        Throwable cause = Futures.unwrap(failure);
+        logger.atWarn().setCause(cause).log(() -> "Cannot store in trash: "+fragmentKey.toStringFull()+", e=");
+        throw new CompletionException(cause);
       }
-      @Override
-      public void receiveException(Exception e) {
-        logger.atWarn().setCause(e).log(() -> "Cannot store in trash: "+fragmentKey.toStringFull()+", e=");
-        command.receiveException(e);
-      }
-    });
+      logger.atDebug().log(() -> "Deleting fragment "+fragmentKey.toStringFull());
+      return fragmentKey;
+    }).thenCompose(fragmentStorage::unstore);
   }
 
   /**
-   * Looks for a deleted fragment in the trash. Delivers the stored object, or null if there is no trash,
-   * the fragment is not in it, or the trash cannot be read.
+   * Looks for a deleted fragment in the trash.
+   *
+   * @return the stored object, or null if there is no trash, the fragment is not in it, or the trash cannot be
+   *     read; never fails
    */
-  void lookupFragment(final FragmentKey key, final Continuation<Object, Exception> continuation) {
-    if (trashStorage!=null) {
-      Futures.forward(trashStorage.getObject(key), new Continuation<Object, Exception>() {
-        @Override
-        public void receiveResult(Object result) {
-          if (result != null) {
-            logger.atDebug().log(() -> "retrieveFragment: Key "+key.toStringFull()+" found in trash, retrieving...");
-          } else {
-            logger.atDebug().log(() -> "retrieveFragment: Key "+key.toStringFull()+" not found in trash");
-          }
-
-          continuation.receiveResult(result);
-        }
-
-        @Override
-        public void receiveException(Exception e) {
-          logger.atWarn().log(() -> "Exception while getting object " + key + " from trash " + e);
-          continuation.receiveResult(null);
-        }
-      });
-    } else {
+  CompletableFuture<Object> lookupFragment(final FragmentKey key) {
+    if (trashStorage == null) {
       logger.atDebug().log(() -> "retrieveFragment: Key "+key.toStringFull()+" not found in trash");
-      continuation.receiveResult(null);
+      return CompletableFuture.completedFuture(null);
     }
+
+    return trashStorage.getObject(key).handle((result, failure) -> {
+      if (failure != null) {
+        logger.atWarn().log(() -> "Exception while getting object " + key + " from trash " + Futures.unwrap(failure));
+        return null;
+      }
+      if (result != null) {
+        logger.atDebug().log(() -> "retrieveFragment: Key "+key.toStringFull()+" found in trash, retrieving...");
+      } else {
+        logger.atDebug().log(() -> "retrieveFragment: Key "+key.toStringFull()+" not found in trash");
+      }
+      return result;
+    });
   }
 
   long getTrashSize() {

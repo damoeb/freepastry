@@ -2,15 +2,16 @@ package rice.p2p.glacier.v2;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.slf4j.LoggerFactory;
-import rice.Continuation;
 import rice.environment.Environment;
 import rice.environment.time.simulated.DirectTimeSource;
 import rice.p2p.commonapi.Id;
+import rice.p2p.glacier.GlacierException;
 import rice.pastry.commonapi.PastryIdFactory;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -40,24 +41,21 @@ class GlacierTrafficShaperTest {
     env.destroy();
   }
 
-  private Continuation<Object, Exception> job(final Id key) {
-    return new Continuation.SimpleContinuation() {
-      @Override
-      public void receiveResult(Object result) {
-        released.add(key);
-      }
-    };
+  private void job(final Id key) {
+    var _ = testObj.enqueue(key, "test").thenRun(() -> released.add(key));
   }
 
   @Test
-  void enqueueReturnsTheJobItReplaces() {
+  void enqueueFailsTheJobItReplacesWithAGlacierException() {
     Id key = idFactory.buildId("key");
-    Continuation<Object, Exception> first = job(key);
+    CompletableFuture<Void> first = testObj.enqueue(key, "test");
 
-    testObj.enqueue(key, first);
-    Continuation<Object, Exception> actual = testObj.enqueue(key, job(key));
+    CompletableFuture<Void> second = testObj.enqueue(key, "test");
 
-    assertSame(first, actual);
+    Throwable displaced = first.handle((_, failure) -> failure).getNow(null);
+    assertSame(GlacierException.class, displaced.getClass());
+    assertEquals("Key collision in traffic shaper (test)", displaced.getMessage());
+    assertFalse(second.isDone());
     assertTrue(testObj.isPending(key));
     assertEquals(1, testObj.numPending());
   }
@@ -65,7 +63,7 @@ class GlacierTrafficShaperTest {
   @Test
   void shaperTaskReleasesQueuedJobsOnceTokensHaveAccumulated() {
     Id key = idFactory.buildId("key");
-    testObj.enqueue(key, job(key));
+    job(key);
     GlacierContinuation task = testObj.newShaperTask();
     task.init();
 
@@ -79,7 +77,7 @@ class GlacierTrafficShaperTest {
   @Test
   void shaperTaskHoldsJobsBackWhileTooManyRestoresAreActive() {
     Id key = idFactory.buildId("key");
-    testObj.enqueue(key, job(key));
+    job(key);
     for (int i = 0; i < env.getParameters().getInt("p2p_glacier_maxActiveRestores"); i++)
       testObj.restoreStarted();
     GlacierContinuation task = testObj.newShaperTask();

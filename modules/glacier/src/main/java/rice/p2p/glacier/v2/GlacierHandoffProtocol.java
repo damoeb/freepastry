@@ -41,7 +41,6 @@ import java.util.Iterator;
 import java.util.List;
 
 import org.slf4j.Logger;
-import rice.Continuation;
 import rice.Futures;
 import rice.environment.Environment;
 import rice.p2p.commonapi.Id;
@@ -185,39 +184,32 @@ final class GlacierHandoffProtocol {
   }
 
   private void deleteHandedOffFragment(final FragmentKey thisKey) {
-    trash.deleteFragment(thisKey, new Continuation<Object, Exception>() {
-      @Override
-      public void receiveResult(Object result) {
+    Futures.reportUnhandled(trash.deleteFragment(thisKey).handle((result, failure) -> {
+      if (failure != null)
+        logger.warn("Delete failed during handoff: {}, returned ", thisKey, Futures.unwrap(failure));
+      else
         logger.debug("Handed off fragment deleted: {} (o={})", thisKey, result);
-      }
-      @Override
-      public void receiveException(Exception e) {
-        logger.warn("Delete failed during handoff: {}, returned ", thisKey, e);
-      }
-    });
+      return null;
+    }), environment);
   }
 
   private void sendFragment(final GlacierResponseMessage responseMessage, final FragmentKey thisKey) {
-    Futures.forward(fragmentStorage.getObject(thisKey), new Continuation<Object, Exception>() {
-      @Override
-      public void receiveResult(Object result) {
-        if (result != null) {
-          logger.info("Fragment {} found ({}), handing off...", thisKey, result);
-          FragmentAndManifest fragmentAndManifest = (FragmentAndManifest) result;
-          router.sendMessage(
-            null,
-            new GlacierDataMessage(responseMessage.getUID(), thisKey, fragmentAndManifest.getFragment(), fragmentAndManifest.getManifest(), router.getLocalNodeHandle(), responseMessage.getSource().getId(), false, GlacierTags.HANDOFF),
-            responseMessage.getSource()
-          );
-        } else {
-          logger.warn("Handoff failed; fragment {} not found in fragment store", thisKey);
-        }
+    Futures.reportUnhandled(fragmentStorage.getObject(thisKey).handle((result, failure) -> {
+      if (failure != null) {
+        logger.warn("Handoff failed; exception while fetching {}, e=", thisKey, Futures.unwrap(failure));
+      } else if (result != null) {
+        logger.info("Fragment {} found ({}), handing off...", thisKey, result);
+        FragmentAndManifest fragmentAndManifest = (FragmentAndManifest) result;
+        router.sendMessage(
+          null,
+          new GlacierDataMessage(responseMessage.getUID(), thisKey, fragmentAndManifest.getFragment(), fragmentAndManifest.getManifest(), router.getLocalNodeHandle(), responseMessage.getSource().getId(), false, GlacierTags.HANDOFF),
+          responseMessage.getSource()
+        );
+      } else {
+        logger.warn("Handoff failed; fragment {} not found in fragment store", thisKey);
       }
-      @Override
-      public void receiveException(Exception e) {
-        logger.warn("Handoff failed; exception while fetching {}, e=", thisKey, e);
-      }
-    });
+      return null;
+    }), environment);
   }
 
   /**
@@ -271,22 +263,19 @@ final class GlacierHandoffProtocol {
   private void storeHandedOffFragment(final GlacierDataMessage dataMessage, final FragmentKey thisKey, Fragment thisFragment, final Manifest thisManifest) {
     FragmentAndManifest fragmentAndManifest = new FragmentAndManifest(thisFragment, thisManifest);
 
-    Futures.forward(fragmentStorage.store(thisKey, new FragmentMetadata(thisManifest.getExpiration(), 0, environment.getTimeSource().currentTimeMillis()), fragmentAndManifest), new Continuation<Object, Exception>() {
-        @Override
-        public void receiveResult(Object result) {
-          logger.info("Handoff: Stored OK, sending receipt: {}", thisKey);
+    Futures.reportUnhandled(fragmentStorage.store(thisKey, new FragmentMetadata(thisManifest.getExpiration(), 0, environment.getTimeSource().currentTimeMillis()), fragmentAndManifest).handle((_, failure) -> {
+      if (failure != null) {
+        logger.warn("Handoff: receiveException({}) while storing a fragment -- unexpected, ignored (key={})", Futures.unwrap(failure), thisKey);
+        return null;
+      }
+      logger.info("Handoff: Stored OK, sending receipt: {}", thisKey);
 
-          router.sendMessage(
-            null,
-            new GlacierResponseMessage(dataMessage.getUID(), thisKey, true, thisManifest.getExpiration(), neighborhood.getResponsibleRange().containsId(locator.getFragmentLocation(thisKey)), router.getLocalNodeHandle(), dataMessage.getSource().getId(), true, GlacierTags.HANDOFF),
-            dataMessage.getSource()
-          );
-        }
-
-        @Override
-        public void receiveException(Exception e) {
-          logger.warn("Handoff: receiveException({}) while storing a fragment -- unexpected, ignored (key={})", e, thisKey);
-        }
-      });
+      router.sendMessage(
+        null,
+        new GlacierResponseMessage(dataMessage.getUID(), thisKey, true, thisManifest.getExpiration(), neighborhood.getResponsibleRange().containsId(locator.getFragmentLocation(thisKey)), router.getLocalNodeHandle(), dataMessage.getSource().getId(), true, GlacierTags.HANDOFF),
+        dataMessage.getSource()
+      );
+      return null;
+    }), environment);
   }
 }

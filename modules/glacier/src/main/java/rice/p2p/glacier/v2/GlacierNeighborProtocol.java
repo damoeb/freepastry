@@ -39,7 +39,6 @@ package rice.p2p.glacier.v2;
 import java.util.Iterator;
 
 import org.slf4j.Logger;
-import rice.Continuation;
 import rice.Futures;
 import rice.environment.Environment;
 import rice.p2p.commonapi.Endpoint;
@@ -176,39 +175,41 @@ final class GlacierNeighborProtocol {
     for (int i=0; i<numRequested; i++)
       neighbors[i] = (Id) iter.next();
 
-    Futures.forward(neighborStorage.getObject(neighbors[0]), new Continuation<Object, Exception>() {
-      int currentLookup = 0;
+    lookUpAndAnswer(neighborResponseMessage, neighbors, lastSeen, 0);
+  }
 
-      @Override
-      public void receiveResult(Object result) {
-        logger.debug("Continue: NeighborRequest from {} for range {}", neighborResponseMessage.getSource().getId(), neighborResponseMessage.getRequestedRange());
+  /**
+   * Reads when the neighbors from {@code currentLookup} on were last seen, one after the other, and then answers
+   * the request; gives up on the first neighbor that cannot be read.
+   */
+  private void lookUpAndAnswer(final GlacierNeighborRequestMessage neighborResponseMessage, final Id[] neighbors, final long[] lastSeen, final int currentLookup) {
+    Futures.reportUnhandled(neighborStorage.getObject(neighbors[currentLookup]).handle((result, failure) -> {
+      if (failure != null) {
+        logger.warn("Problem while retrieving neighbors in range {} for {} -- canceled", neighborResponseMessage.getRequestedRange(), neighborResponseMessage.getSource(), Futures.unwrap(failure));
+        return null;
+      }
+      logger.debug("Continue: NeighborRequest from {} for range {}", neighborResponseMessage.getSource().getId(), neighborResponseMessage.getRequestedRange());
 
-        if (result == null) {
-          logger.warn("Problem while retrieving neighbors -- canceled");
-          return;
-        }
-
-        if (result instanceof Long l) {
-          logger.debug("Retr: Neighbor {} was last seen at {}", neighbors[currentLookup], result);
-          lastSeen[currentLookup] = l.longValue();
-          currentLookup ++;
-          if (currentLookup < numRequested) {
-            Futures.forward(neighborStorage.getObject(neighbors[currentLookup]), this);
-          } else {
-            logger.debug("Sending neighbor response...");
-            router.sendMessage(
-              null,
-              new GlacierNeighborResponseMessage(neighborResponseMessage.getUID(), neighbors, lastSeen, router.getLocalNodeHandle(), neighborResponseMessage.getSource().getId(), neighborResponseMessage.getTag()),
-              neighborResponseMessage.getSource()
-            );
-          }
-        }
+      if (result == null) {
+        logger.warn("Problem while retrieving neighbors -- canceled");
+        return null;
       }
 
-      @Override
-      public void receiveException(Exception e) {
-        logger.warn("Problem while retrieving neighbors in range {} for {} -- canceled", neighborResponseMessage.getRequestedRange(), neighborResponseMessage.getSource(), e);
+      if (result instanceof Long l) {
+        logger.debug("Retr: Neighbor {} was last seen at {}", neighbors[currentLookup], result);
+        lastSeen[currentLookup] = l.longValue();
+        if (currentLookup + 1 < neighbors.length) {
+          lookUpAndAnswer(neighborResponseMessage, neighbors, lastSeen, currentLookup + 1);
+        } else {
+          logger.debug("Sending neighbor response...");
+          router.sendMessage(
+            null,
+            new GlacierNeighborResponseMessage(neighborResponseMessage.getUID(), neighbors, lastSeen, router.getLocalNodeHandle(), neighborResponseMessage.getSource().getId(), neighborResponseMessage.getTag()),
+            neighborResponseMessage.getSource()
+          );
+        }
       }
-    });
+      return null;
+    }), environment);
   }
 }

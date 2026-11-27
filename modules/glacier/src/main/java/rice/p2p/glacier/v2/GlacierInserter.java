@@ -36,11 +36,15 @@ advised of the possibility of such damage.
 *******************************************************************************/
 package rice.p2p.glacier.v2;
 
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 
 import org.slf4j.Logger;
-import rice.Continuation;
 import rice.Futures;
+import rice.Outcome;
 import rice.environment.Environment;
 import rice.p2p.commonapi.Endpoint;
 import rice.p2p.commonapi.Id;
@@ -90,145 +94,123 @@ final class GlacierInserter {
     this.logger = logger;
   }
 
-  void insert(final PastContent content, final long expiration, final Continuation<? super Boolean[], Exception> command) {
+  /**
+   * Erasure-codes the object and creates its manifests on the processing thread, then sends the fragments to
+   * their holders.
+   *
+   * @return completed on the selector thread with {@code {true}} once enough holders confirmed their fragments;
+   *     failed with a GlacierException otherwise
+   */
+  CompletableFuture<Boolean[]> insert(final PastContent content, final long expiration) {
     long theVersion = (content instanceof ExpiringPastContent gcPastContent) ? gcPastContent.getVersion() : 0;
     final VersionKey versionKey = new VersionKey(policy.storageId(content.getId()), theVersion);
 
     logger.atInfo().log(() -> "insert(" + content + " (id=" + versionKey.toStringFull() + ", mutable=" + content.isMutable() + ")");
 
-    Futures.forward(endpoint.process(() -> {
+    return endpoint.<Fragment[]>process(() -> {
       boolean[] generateFragment = new boolean[numFragments];
       Arrays.fill(generateFragment, true);
       return policy.encodeObject(content, generateFragment);
-    }), new Continuation<Fragment[], Exception>() {
-      @Override
-      public void receiveResult(Fragment[] fragments) {
-        if (fragments == null) {
-          command.receiveException(new GlacierException("Cannot encode object"));
-          return;
-        }
+    }).handle((fragments, failure) -> {
+      if (failure != null) {
+        Throwable cause = Futures.unwrap(failure);
+        logger.error("EncodeObject failed: e=", cause);
+        throw new CompletionException(new GlacierException("EncodeObject failed: e="+cause));
+      }
+      if (fragments == null)
+        throw new CompletionException(new GlacierException("Cannot encode object"));
 
-        logger.atDebug().log(() -> "insert(" + versionKey.toStringFull() + ") encoded fragments OK, creating manifests...");
-        createManifestsAndDistribute(versionKey, content, fragments, expiration, command);
-      }
-      @Override
-      public void receiveException(Exception e) {
-        logger.error("EncodeObject failed: e=", e);
-        command.receiveException(new GlacierException("EncodeObject failed: e="+e));
-      }
-    }, endpoint.getEnvironment());
+      logger.atDebug().log(() -> "insert(" + versionKey.toStringFull() + ") encoded fragments OK, creating manifests...");
+      return fragments;
+    }).thenCompose(fragments -> createManifestsAndDistribute(versionKey, content, fragments, expiration));
   }
 
   /**
    * Second step of an insertion: creates the manifests of the encoded fragments on the processing
    * thread, then sends fragments and manifests to their holders.
    */
-  private void createManifestsAndDistribute(final VersionKey versionKey, final PastContent content, final Fragment[] fragments, final long expiration, final Continuation<? super Boolean[], Exception> command) {
-    Futures.forward(endpoint.process(() -> policy.createManifests(versionKey, content, fragments, expiration)), new Continuation<Manifest[], Exception>() {
-      @Override
-      public void receiveResult(Manifest[] results) {
-        if (results != null) {
-          final Manifest[] manifests = (Manifest[]) results;
-          if (manifests == null) {
-            command.receiveException(new GlacierException("Cannot create manifests"));
-            return;
-          }
-
-          /* distribute() reports a Boolean[] for insertions */
-          distribute(versionKey, fragments, manifests, expiration, GlacierTags.INSERT, new Continuation.StandardContinuation<Object, Boolean[], Exception>(command) {
-            @Override
-            public void receiveResult(Object result) {
-              parent.receiveResult((Boolean[]) result);
-            }
-          });
-        } else {
-          logger.atWarn().log(() -> "insert(" + versionKey.toStringFull() + ") cannot create manifests - returned o="+Arrays.toString(results));
-          command.receiveException(new GlacierException("Cannot create manifests in insert()"));
-        }
+  private CompletableFuture<Boolean[]> createManifestsAndDistribute(final VersionKey versionKey, final PastContent content, final Fragment[] fragments, final long expiration) {
+    return endpoint.<Manifest[]>process(() -> policy.createManifests(versionKey, content, fragments, expiration)).handle((manifests, failure) -> {
+      if (failure != null) {
+        Throwable cause = Futures.unwrap(failure);
+        logger.atWarn().log(() -> "insert(" + versionKey.toStringFull() + ") cannot create manifests - exception e="+cause);
+        throw new CompletionException(cause);
       }
-      @Override
-      public void receiveException(Exception e) {
-        logger.atWarn().log(() -> "insert(" + versionKey.toStringFull() + ") cannot create manifests - exception e="+e);
-        command.receiveException(e);
+      if (manifests == null) {
+        logger.atWarn().log(() -> "insert(" + versionKey.toStringFull() + ") cannot create manifests - returned o=null");
+        throw new CompletionException(new GlacierException("Cannot create manifests in insert()"));
       }
-    }, endpoint.getEnvironment());
+      return manifests;
+    }).thenCompose(manifests -> distribute(versionKey, fragments, manifests, expiration, GlacierTags.INSERT))
+      .thenApply(isStored -> new Boolean[] { isStored });
   }
 
-  /** Refreshes the objects stored under the given storage ids, which only their owner can. */
-  void refresh(final Id[] ids, final long[] versions, final long[] expirations, final Continuation<? super Object[], Exception> command) {
-    if (!config.enableBulkRefresh()) {
-      /* Ordinary refresh method (safe in 'hostile' environments) */
-
-      final Continuation.MultiContinuation<Object[]> multiContinuation = new Continuation.MultiContinuation<Object[]>(command, ids.length);
-      for (int i=0; i<ids.length; i++) {
-        final Continuation<Object, Exception> thisContinuation = multiContinuation.getSubContinuation(i);
-        final Id thisId = ids[i];
-        final long thisVersion = versions[i];
-        final long thisExpiration = expirations[i];
-
-        logger.atInfo().log(() -> "refresh("+thisId.toStringFull()+"v"+thisVersion+", exp="+thisExpiration+")");
-
-        final VersionKey thisVersionKey = new VersionKey(thisId, thisVersion);
-        Continuation<Object, Exception> prev = trafficShaper.enqueue(thisVersionKey, new Continuation.SimpleContinuation() {
-          @Override
-          public void receiveResult(Object result) {
-            refreshOne(thisVersionKey, thisExpiration, thisContinuation);
-          }
-          @Override
-          public void receiveException(Exception e) {
-            /* Displaced by a newer job for the same key: fail this refresh instead of running it unshaped */
-            thisContinuation.receiveException(e);
-          }
-        });
-
-        if (prev != null)
-          prev.receiveException(new GlacierException("Key collision in traffic shaper (refresh)"));
-      }
-    } else {
+  /**
+   * Refreshes the objects stored under the given storage ids, which only their owner can.
+   *
+   * @return completed on the selector thread with one outcome per id, in the order of the ids: a Success (true) if
+   *     enough holders took the new expiration, a Failure with a GlacierException otherwise
+   */
+  CompletableFuture<List<Outcome<Boolean>>> refresh(final Id[] ids, final long[] versions, final long[] expirations) {
+    if (config.enableBulkRefresh()) {
       /* Aggregated refresh method */
 
-      bulkRefresh.refresh(ids, versions, expirations, command);
+      return bulkRefresh.refresh(ids, versions, expirations);
     }
+
+    /* Ordinary refresh method (safe in 'hostile' environments) */
+
+    List<CompletableFuture<Boolean>> refreshes = new ArrayList<CompletableFuture<Boolean>>(ids.length);
+    for (int i=0; i<ids.length; i++) {
+      final Id thisId = ids[i];
+      final long thisVersion = versions[i];
+      final long thisExpiration = expirations[i];
+
+      logger.atInfo().log(() -> "refresh("+thisId.toStringFull()+"v"+thisVersion+", exp="+thisExpiration+")");
+
+      final VersionKey thisVersionKey = new VersionKey(thisId, thisVersion);
+      /* A job displaced by a newer one for the same key fails this refresh instead of running unshaped */
+      refreshes.add(trafficShaper.enqueue(thisVersionKey, "refresh").thenCompose(_ -> refreshOne(thisVersionKey, thisExpiration)));
+    }
+    return Futures.collect(refreshes);
   }
 
   /**
    * Refreshes one object once the traffic shaper lets it: fetches its manifest, extends it, and sends the
    * new manifest to the holders of its fragments.
    */
-  private void refreshOne(final VersionKey thisVersionKey, final long thisExpiration, final Continuation<Object, Exception> thisContinuation) {
+  private CompletableFuture<Boolean> refreshOne(final VersionKey thisVersionKey, final long thisExpiration) {
     final Id thisId = thisVersionKey.id();
     final long thisVersion = thisVersionKey.version();
-    retriever.retrieveManifest(thisVersionKey, GlacierTags.REFRESH, new Continuation<Object, Exception>() {
-      @Override
-      public void receiveResult(Object result) {
-        if (result instanceof Manifest manifest) {
+    return retriever.retrieveManifest(thisVersionKey, GlacierTags.REFRESH).thenCompose(manifest -> {
+      if (manifest == null) {
+        logger.warn("refresh({}v{}): Cannot retrieve manifest", thisId, thisVersion);
+        return CompletableFuture.failedFuture(new GlacierException("Cannot retrieve manifest -- retry later"));
+      }
 
-          logger.atDebug().log(() -> "refresh("+thisId.toStringFull()+"v"+thisVersion+"): Got manifest");
-          manifest = policy.updateManifest(new VersionKey(thisId, thisVersion), manifest, thisExpiration);
-          if (manifest == null) {
-            logger.warn("refresh({}v{}): Cannot extend the manifest, this node is not the owner", thisId, thisVersion);
-            thisContinuation.receiveResult(new GlacierException("Cannot refresh "+thisId+"v"+thisVersion+": only its owner can extend it"));
-            return;
-          }
-          Manifest[] manifests = new Manifest[numFragments];
-          for (int i=0; i<numFragments; i++)
-            manifests[i] = manifest;
-          distribute(new VersionKey(thisId, thisVersion), null, manifests, thisExpiration, GlacierTags.REFRESH, thisContinuation);
-        } else {
-          logger.warn("refresh({}v{}): Cannot retrieve manifest", thisId, thisVersion);
-          thisContinuation.receiveResult(new GlacierException("Cannot retrieve manifest -- retry later"));
-        }
+      logger.atDebug().log(() -> "refresh("+thisId.toStringFull()+"v"+thisVersion+"): Got manifest");
+      Manifest extended = policy.updateManifest(new VersionKey(thisId, thisVersion), manifest, thisExpiration);
+      if (extended == null) {
+        logger.warn("refresh({}v{}): Cannot extend the manifest, this node is not the owner", thisId, thisVersion);
+        return CompletableFuture.failedFuture(new GlacierException("Cannot refresh "+thisId+"v"+thisVersion+": only its owner can extend it"));
       }
-      @Override
-      public void receiveException(Exception e) {
-        logger.warn("refresh({}v{}): Exception while retrieving manifest: ", thisId, thisVersion, e);
-        thisContinuation.receiveException(e);
-      }
+      Manifest[] manifests = new Manifest[numFragments];
+      for (int i=0; i<numFragments; i++)
+        manifests[i] = extended;
+      return distribute(new VersionKey(thisId, thisVersion), null, manifests, thisExpiration, GlacierTags.REFRESH);
     });
   }
 
-  private void distribute(final VersionKey key, final Fragment[] fragments, final Manifest[] manifests, final long expiration, final char tag, final Continuation<Object, Exception> command) {
+  /**
+   * Sends fragments and manifests (an insertion) or manifests only (a refresh, {@code fragments} null) to the
+   * holders of the object's fragments.
+   *
+   * @return completed on the selector thread with true once enough holders confirmed; failed with a
+   *     GlacierException otherwise
+   */
+  private CompletableFuture<Boolean> distribute(final VersionKey key, final Fragment[] fragments, final Manifest[] manifests, final long expiration, final char tag) {
     final long tStart = environment.getTimeSource().currentTimeMillis();
+    final CompletableFuture<Boolean> distributed = environment.track(new CompletableFuture<Boolean>());
     scheduler.addContinuation(new GlacierContinuation() {
       NodeHandle[] holder;
       boolean[] receiptReceived;
@@ -388,16 +370,13 @@ final class GlacierInserter {
         logger.atWarn().setCause(e).log(() -> "Exception during "+whoAmI()+"("+key+"): ");
         if (!answered) {
           answered = true;
-          command.receiveException(new GlacierException("Exception while inserting/refreshing: "+e));
+          distributed.completeExceptionally(new GlacierException("Exception while inserting/refreshing: "+e));
         }
         terminate();
       }
       private void reportSuccess() {
         logger.atDebug().log(() -> "Reporting success for "+key+", "+numReceiptsReceived()+"/"+numFragments+" receipts received so far");
-        if (doInsert)
-          command.receiveResult(new Boolean[] { Boolean.valueOf(true) });
-        else
-          command.receiveResult(Boolean.valueOf(true));
+        distributed.complete(Boolean.TRUE);
       }
       @Override
       public void timeoutExpired() {
@@ -411,7 +390,7 @@ final class GlacierInserter {
           logger.atWarn().log(() -> whoAmI()+" "+key+" failed, only "+numReceiptsReceived()+"/"+numFragments+" receipts received");
           if (!answered) {
             answered = true;
-            command.receiveException(new GlacierException(whoAmI()+" failed, did not receive enough receipts"));
+            distributed.completeExceptionally(new GlacierException(whoAmI()+" failed, did not receive enough receipts"));
           }
         }
 
@@ -422,5 +401,6 @@ final class GlacierInserter {
         return tStart + (doRefresh ? config.refreshTimeout() : config.insertTimeout());
       }
     });
+    return distributed;
   }
 }

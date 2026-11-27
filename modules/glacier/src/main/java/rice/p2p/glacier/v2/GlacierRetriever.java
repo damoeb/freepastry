@@ -37,9 +37,10 @@ advised of the possibility of such damage.
 package rice.p2p.glacier.v2;
 
 import java.util.Arrays;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 
 import org.slf4j.Logger;
-import rice.Continuation;
 import rice.Futures;
 import rice.environment.Environment;
 import rice.p2p.commonapi.Endpoint;
@@ -58,6 +59,9 @@ import rice.p2p.past.rawserialization.PastContentDeserializer;
  * Restores data from other nodes: the manifest of an object, a whole object from enough of its
  * fragments, or a single fragment (from the trash, its primary holder, or by restoring and re-encoding
  * the object). Adapts the fragment request timeout to how fast fragments arrive.
+ *
+ * <p>The requests wait for their responses as {@link GlacierContinuation}s in the registry, which complete the
+ * futures handed out here on the selector thread. A destroyed environment fails the futures still pending.
  */
 final class GlacierRetriever {
   private final GlacierConfig config;
@@ -98,8 +102,16 @@ final class GlacierRetriever {
     contentDeserializer = deserializer;
   }
 
-  void retrieveManifest(final VersionKey key, final char tag, final Continuation<? super Manifest, Exception> command) {
+  /**
+   * Asks the holders of the object's fragments for its manifest, a few at a time, until one answers with a manifest
+   * its owner signed.
+   *
+   * @return completed on the selector thread with the manifest, or with null once all holders were asked in vain;
+   *     never fails, except with an EnvironmentDestroyedException
+   */
+  CompletableFuture<Manifest> retrieveManifest(final VersionKey key, final char tag) {
     logger.debug("retrieveManifest(key={} tag={})", key, tag);
+    final CompletableFuture<Manifest> result = environment.track(new CompletableFuture<Manifest>());
     scheduler.addContinuation(new GlacierContinuation() {
       private boolean checkedFragment[];
       private long timeout;
@@ -143,29 +155,29 @@ final class GlacierRetriever {
         );
       }
       @Override
-      public void receiveResult(Object result) {
-        if (result instanceof GlacierDataMessage dataMessage) {
+      public void receiveResult(Object received) {
+        if (received instanceof GlacierDataMessage dataMessage) {
 
           if ((dataMessage.numKeys() > 0) && (dataMessage.getManifest(0) != null)) {
             logger.debug("retrieveManifest({}) received manifest", key);
             if (policy.checkSignature(dataMessage.getManifest(0), key)) {
-              command.receiveResult(dataMessage.getManifest(0));
+              result.complete(dataMessage.getManifest(0));
               terminate();
             } else {
               logger.atWarn().log(() -> "retrieveManifest("+key+"): invalid signature in "+dataMessage.getKey(0));
             }
           } else logger.warn("retrieveManifest({}) retrieved GDM without a manifest?!?", key);
-        } else if (result instanceof GlacierResponseMessage glacierResponseMessage) {
+        } else if (received instanceof GlacierResponseMessage glacierResponseMessage) {
           logger.atDebug().log(() -> "retrieveManifest("+key+"): Fragment not available:" + glacierResponseMessage.getKey(0));
           if (numCheckedFragments() < numFragments) {
             sendRandomRequest();
           } else {
             logger.warn("retrieveManifest({}): giving up", key);
-            command.receiveResult(null);
+            result.complete(null);
             terminate();
           }
         } else {
-          logger.warn("retrieveManifest({}) received unexpected object: {}", key, result);
+          logger.warn("retrieveManifest({}) received unexpected object: {}", key, received);
         }
       }
       @Override
@@ -183,7 +195,7 @@ final class GlacierRetriever {
         } else {
           logger.warn("retrieveManifest({}): giving up", key);
           terminate();
-          command.receiveResult(null);
+          result.complete(null);
         }
       }
       @Override
@@ -191,9 +203,19 @@ final class GlacierRetriever {
         return timeout;
       }
     });
+    return result;
   }
 
-  void retrieveObject(final VersionKey key, final Manifest manifest, final boolean beStrict, final char tag, final Continuation<? super PastContent, Exception> continuation) {
+  /**
+   * Restores an object from enough of its fragments, which it asks their holders for.
+   *
+   * @param manifest validates the fragments, if not null
+   * @param beStrict whether the last attempt asks all holders not asked yet
+   * @return completed on the selector thread with the object; failed with a GlacierNotEnoughFragmentsException if
+   *     not enough fragments came in, or a GlacierException if they do not decode
+   */
+  CompletableFuture<PastContent> retrieveObject(final VersionKey key, final Manifest manifest, final boolean beStrict, final char tag) {
+    final CompletableFuture<PastContent> result = environment.track(new CompletableFuture<PastContent>());
     scheduler.addContinuation(new GlacierContinuation() {
       private boolean checkedFragment[];
       private Fragment haveFragment[];
@@ -238,8 +260,8 @@ final class GlacierRetriever {
         terminate();
       }
       @Override
-      public void receiveResult(Object result) {
-        if (result instanceof GlacierDataMessage dataMessage) {
+      public void receiveResult(Object received) {
+        if (received instanceof GlacierDataMessage dataMessage) {
           int fragmentID = dataMessage.getKey(0).fragmentId();
 
           if (!dataMessage.getKey(0).versionKey().equals(key) || (fragmentID<0) || (fragmentID>=numFragments)) {
@@ -300,26 +322,26 @@ final class GlacierRetriever {
 
             if (theObject == null) {
               logger.warn("retrieveObject: Decoder delivered {}, unexpected -- failed", theObject);
-              continuation.receiveException(new GlacierException("Decoder delivered "+theObject+", unexpected -- failed"));
+              result.completeExceptionally(new GlacierException("Decoder delivered "+theObject+", unexpected -- failed"));
             } else {
-              continuation.receiveResult(theObject);
+              result.complete(theObject);
             }
 
             localTerminate();
           }
-        } else if (result instanceof GlacierResponseMessage glacierResponseMessage) {
+        } else if (received instanceof GlacierResponseMessage glacierResponseMessage) {
           logger.atDebug().log(() -> "Fragment "+glacierResponseMessage.getKey(0)+" not available");
           if (numCheckedFragments() < numFragments)
             sendRandomRequest();
         } else {
-          logger.warn("retrieveObject: Unexpected result: {}", result);
+          logger.warn("retrieveObject: Unexpected result: {}", received);
         }
 
       }
       @Override
       public void receiveException(Exception e) {
         logger.warn("retrieveObject: Exception ", e);
-        continuation.receiveException(e);
+        result.completeExceptionally(e);
         localTerminate();
       }
       void sendRandomRequest() {
@@ -364,7 +386,7 @@ final class GlacierRetriever {
           }
         } else {
           logger.atInfo().log(() -> "retrieveObject: Giving up on "+key+" ("+config.restoreMaxBoosts()+" attempts, "+numCheckedFragments()+" checked, "+numHaveFragments()+" gotten)");
-          continuation.receiveException(new GlacierNotEnoughFragmentsException("Maximum number of attempts ("+config.restoreMaxBoosts()+") reached for key "+key, numCheckedFragments(), numHaveFragments()));
+          result.completeExceptionally(new GlacierNotEnoughFragmentsException("Maximum number of attempts ("+config.restoreMaxBoosts()+") reached for key "+key, numCheckedFragments(), numHaveFragments()));
           localTerminate();
         }
       }
@@ -373,38 +395,41 @@ final class GlacierRetriever {
         return timeout;
       }
     });
+    return result;
   }
 
   /**
    * Retrieves one fragment: from the trash if it is there, else from its primary holder, else by
    * restoring the whole object and re-encoding the fragment.
+   *
+   * @return completed on the selector thread with a fragment the manifest validates; failed with the reason it
+   *     could not be restored (such as a GlacierNotEnoughFragmentsException or a GlacierException)
    */
-  void retrieveFragment(final FragmentKey key, final Manifest manifest, final char tag, final GlacierContinuation continuation) {
-    trash.lookupFragment(key, new Continuation<Object, Exception>() {
-      @Override
-      public void receiveResult(Object result) {
-        if (!deliverFromTrash(key, manifest, result, continuation))
-          scheduler.addContinuation(new PrimaryFragmentFetch(key, manifest, tag, continuation));
-      }
-      @Override
-      public void receiveException(Exception e) {
+  CompletableFuture<Fragment> retrieveFragment(final FragmentKey key, final Manifest manifest, final char tag) {
+    final CompletableFuture<Fragment> fragment = environment.track(new CompletableFuture<Fragment>());
+    Futures.reportUnhandled(trash.lookupFragment(key).handle((result, failure) -> {
+      if (failure != null) {
         logger.atWarn().log(() -> "Exception while checking for "+key.toStringFull()+" in trash storage -- fetching normally");
-        scheduler.addContinuation(new PrimaryFragmentFetch(key, manifest, tag, continuation));
+      } else if (deliverFromTrash(key, manifest, result, fragment)) {
+        return null;
       }
-    });
+      scheduler.addContinuation(new PrimaryFragmentFetch(key, manifest, tag, fragment));
+      return null;
+    }), environment);
+    return fragment;
   }
 
   /**
    * @param result what the trash holds under the key, or null
-   * @return true if o is a fragment that matches the manifest, and it was delivered to c
+   * @return true if the result is a fragment that matches the manifest, and it completed the fragment
    */
-  private boolean deliverFromTrash(final FragmentKey key, Manifest manifest, final Object result, GlacierContinuation continuation) {
+  private boolean deliverFromTrash(final FragmentKey key, Manifest manifest, final Object result, CompletableFuture<Fragment> fragment) {
     if (result != null) {
       if (result instanceof FragmentAndManifest fragmentAndManifest) {
         Fragment thisFragment = fragmentAndManifest.getFragment();
         if (manifest.validatesFragment(thisFragment, key.fragmentId(), environment.getLogManager().getLogger(Manifest.class, instance))) {
           logger.atDebug().log(() -> "retrieveFragment: Found in trash: "+key.toStringFull());
-          continuation.receiveResult(thisFragment);
+          fragment.complete(thisFragment);
           return true;
         }
 
@@ -425,16 +450,16 @@ final class GlacierRetriever {
     private final FragmentKey key;
     private final Manifest manifest;
     private final char tag;
-    private final GlacierContinuation continuation;
+    private final CompletableFuture<Fragment> fragment;
     private int attemptsLeft;
     private boolean inPhaseTwo;
     private long timeout;
 
-    PrimaryFragmentFetch(FragmentKey key, Manifest manifest, char tag, GlacierContinuation continuation) {
+    PrimaryFragmentFetch(FragmentKey key, Manifest manifest, char tag, CompletableFuture<Fragment> fragment) {
       this.key = key;
       this.manifest = manifest;
       this.tag = tag;
-      this.continuation = continuation;
+      this.fragment = fragment;
     }
 
     @Override
@@ -483,7 +508,7 @@ final class GlacierRetriever {
           return;
         }
 
-        continuation.receiveResult(thisFragment);
+        fragment.complete(thisFragment);
         terminate();
         return;
       }
@@ -493,7 +518,7 @@ final class GlacierRetriever {
     @Override
     public void receiveException(Exception e) {
       logger.warn("retrieveFragment: Exception ", e);
-      continuation.receiveException(e);
+      fragment.completeExceptionally(e);
       terminate();
     }
     @Override
@@ -514,7 +539,7 @@ final class GlacierRetriever {
         }
         inPhaseTwo = true;
 
-        restoreFragmentFromObject(key, manifest, tag, continuation);
+        completeWith(fragment, restoreFragmentFromObject(key, manifest, tag));
         terminate();
       }
     }
@@ -524,25 +549,27 @@ final class GlacierRetriever {
     }
   }
 
+  /** Completes {@code target} with the outcome of {@code source}, unwrapped, on the thread that completes it. */
+  private static <T> void completeWith(final CompletableFuture<T> target, CompletableFuture<? extends T> source) {
+    var _ = source.whenComplete((value, failure) -> {
+      if (failure == null)
+        target.complete(value);
+      else
+        target.completeExceptionally(Futures.unwrap(failure));
+    });
+  }
+
   /**
    * Restores the whole object, and re-encodes the one fragment from it.
    */
-  private void restoreFragmentFromObject(final FragmentKey key, final Manifest manifest, final char tag, final GlacierContinuation continuation) {
-    retrieveObject(key.versionKey(), manifest, false, tag, new Continuation<Object, Exception>() {
-      @Override
-      public void receiveResult(Object result) {
-        if (result == null) {
-          logger.warn("retrieveFragment: retrieveObject({}) failed, returns null", key.versionKey());
-          continuation.receiveException(new GlacierException("Cannot restore either the object or the fragment -- try again later!"));
-          return;
-        }
+  private CompletableFuture<Fragment> restoreFragmentFromObject(final FragmentKey key, final Manifest manifest, final char tag) {
+    return retrieveObject(key.versionKey(), manifest, false, tag).thenCompose(object -> {
+      if (object == null) {
+        logger.warn("retrieveFragment: retrieveObject({}) failed, returns null", key.versionKey());
+        return CompletableFuture.failedFuture(new GlacierException("Cannot restore either the object or the fragment -- try again later!"));
+      }
 
-        reencodeFragment(key, manifest, (PastContent) result, continuation);
-      }
-      @Override
-      public void receiveException(Exception e) {
-        continuation.receiveException(e);
-      }
+      return reencodeFragment(key, manifest, object);
     });
   }
 
@@ -550,8 +577,8 @@ final class GlacierRetriever {
    * Encodes the one fragment of a restored object on the processing thread, and checks it against the
    * manifest.
    */
-  private void reencodeFragment(final FragmentKey key, final Manifest manifest, final PastContent retrievedObject, final GlacierContinuation continuation) {
-    Futures.forward(endpoint.process(() -> {
+  private CompletableFuture<Fragment> reencodeFragment(final FragmentKey key, final Manifest manifest, final PastContent retrievedObject) {
+    return endpoint.<Fragment[]>process(() -> {
       logger.debug("Reencode object: {}", key.versionKey());
       boolean generateFragment[] = new boolean[numFragments];
       Arrays.fill(generateFragment, false);
@@ -559,46 +586,37 @@ final class GlacierRetriever {
       Fragment[] result = policy.encodeObject(retrievedObject, generateFragment);
       logger.debug("Reencode complete: {}", key.versionKey());
       return result;
-    }), new Continuation<Fragment[], Exception>() {
-      @Override
-      public void receiveResult(Fragment[] frag) {
-        if (!manifest.validatesFragment(frag[key.fragmentId()], key.fragmentId(), environment.getLogManager().getLogger(Manifest.class, instance))) {
-          logger.warn("Reconstructed fragment #{} does not match manifest ??!?", key.fragmentId());
-          continuation.receiveException(new GlacierException("Recovered object, but cannot re-encode it (strange!) -- try again later!"));
-          return;
-        }
+    }).handle((fragments, failure) -> {
+      if (failure != null) {
+        Throwable cause = Futures.unwrap(failure);
+        logger.error("Recovered object, but re-encode failed: ", cause);
+        throw new CompletionException(new GlacierException("Recovered object, but re-encode failed: "+cause));
+      }
 
-        continuation.receiveResult(frag[key.fragmentId()]);
+      if (!manifest.validatesFragment(fragments[key.fragmentId()], key.fragmentId(), environment.getLogManager().getLogger(Manifest.class, instance))) {
+        logger.warn("Reconstructed fragment #{} does not match manifest ??!?", key.fragmentId());
+        throw new CompletionException(new GlacierException("Recovered object, but cannot re-encode it (strange!) -- try again later!"));
       }
-      @Override
-      public void receiveException(Exception e) {
-        logger.error("Recovered object, but re-encode failed: ", e);
-        continuation.receiveException(new GlacierException("Recovered object, but re-encode failed: "+e));
-      }
-    }, endpoint.getEnvironment());
+
+      return fragments[key.fragmentId()];
+    });
   }
 
-  void rateLimitedRetrieveFragment(final FragmentKey key, final Manifest manifest, final char tag, final GlacierContinuation continuation) {
+  /**
+   * Retrieves one fragment once the traffic shaper lets it.
+   *
+   * @return as {@link #retrieveFragment}, and failed with a GlacierException if a newer request for the same key
+   *     displaced this one in the traffic shaper; never completes if the fragment is already being retrieved (that
+   *     retrieval goes on)
+   */
+  CompletableFuture<Fragment> rateLimitedRetrieveFragment(final FragmentKey key, final Manifest manifest, final char tag) {
     logger.debug("rateLimitedRetrieveFragment({})", key);
     if (trafficShaper.isPending(key)) {
       logger.debug("Fragment is already being retrieved -- discarding request");
-      return;
+      return new CompletableFuture<Fragment>();
     }
 
     logger.debug("Added pending job: retrieveFragment({})", key);
-    Continuation<Object, Exception> prev = trafficShaper.enqueue(key, new Continuation.SimpleContinuation() {
-      @Override
-      public void receiveResult(Object result) {
-        retrieveFragment(key, manifest, tag, continuation);
-      }
-      @Override
-      public void receiveException(Exception e) {
-        /* Displaced by a newer job for the same key: fail this request instead of running it unshaped */
-        continuation.receiveException(e);
-      }
-    });
-
-    if (prev != null)
-      prev.receiveException(new GlacierException("Key collision in traffic shaper (rateLimitedRetrieveFragment)"));
+    return trafficShaper.enqueue(key, "rateLimitedRetrieveFragment").thenCompose(_ -> retrieveFragment(key, manifest, tag));
   }
 }

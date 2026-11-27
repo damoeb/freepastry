@@ -36,18 +36,20 @@ advised of the possibility of such damage.
 *******************************************************************************/
 package rice.p2p.glacier.v2;
 
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 
 import org.slf4j.Logger;
-import rice.Continuation;
 import rice.environment.Environment;
 import rice.p2p.commonapi.Id;
+import rice.p2p.glacier.GlacierException;
 import rice.p2p.glacier.v2.messaging.GlacierDataMessage;
 
 /**
  * Limits the rate at which Glacier starts fragment retrievals and refreshes. Jobs wait in a queue keyed
  * by the object or fragment they are for; a periodic task releases a few of them per second while there
- * are bandwidth tokens left and not too many restores are active. Incoming data messages consume tokens.
+ * are bandwidth tokens left and not too many restores are active, by completing their futures on the selector
+ * thread. Incoming data messages consume tokens.
  */
 final class GlacierTrafficShaper {
   /** Estimated size of a data message without its fragments and manifests. */
@@ -59,7 +61,7 @@ final class GlacierTrafficShaper {
   private final int numFragments;
   private final Environment environment;
   private final Logger logger;
-  private final ConcurrentHashMap<Id, Continuation<Object, Exception>> pendingTraffic;
+  private final ConcurrentHashMap<Id, CompletableFuture<Void>> pendingTraffic;
   private final int[] numActiveRestores;
   private long tokenBucket;
   private long bucketLastUpdated;
@@ -86,12 +88,19 @@ final class GlacierTrafficShaper {
   }
 
   /**
-   * Queues a job; the traffic shaper calls its receiveResult() when it may run.
+   * Queues a job. A job queued under this key before is displaced: its future fails with a GlacierException
+   * "Key collision in traffic shaper (<i>purpose</i>)", so that it does not run unshaped.
    *
-   * @return the job that was queued under this key before, if any
+   * @param key what the job is for
+   * @param purpose names the job in the failure of a displaced one
+   * @return completed on the selector thread when the job may run
    */
-  Continuation<Object, Exception> enqueue(Id key, Continuation<Object, Exception> job) {
-    return pendingTraffic.put(key, job);
+  CompletableFuture<Void> enqueue(Id key, String purpose) {
+    CompletableFuture<Void> job = new CompletableFuture<Void>();
+    CompletableFuture<Void> displaced = pendingTraffic.put(key, job);
+    if (displaced != null)
+      displaced.completeExceptionally(new GlacierException("Key collision in traffic shaper ("+purpose+")"));
+    return job;
   }
 
   boolean isPending(Id key) {
@@ -230,8 +239,7 @@ final class GlacierTrafficShaper {
             if (!pendingTraffic.isEmpty()) {
               Id thisKey = pendingTraffic.keySet().iterator().next();
               logger.debug("Sending request {}", thisKey);
-              Continuation<Object, Exception> continuation = pendingTraffic.remove(thisKey);
-              continuation.receiveResult(Boolean.valueOf(true));
+              pendingTraffic.remove(thisKey).complete(null);
             }
           }
         }

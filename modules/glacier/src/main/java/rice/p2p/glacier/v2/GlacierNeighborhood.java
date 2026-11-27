@@ -41,7 +41,6 @@ import java.util.Iterator;
 import java.util.List;
 
 import org.slf4j.Logger;
-import rice.Continuation;
 import rice.Futures;
 import rice.environment.Environment;
 import rice.p2p.commonapi.Id;
@@ -151,25 +150,23 @@ final class GlacierNeighborhood {
     final Id fNodeId = nodeId;
     final long fWhen = when;
 
-    Futures.forward(neighborStorage.getObject(nodeId), new Continuation<Object, Exception>() {
-        @Override
-        public void receiveResult(Object result) {
-          logger.debug("Continue: neighborSeen ({}, {}) after getObject", fNodeId, fWhen);
+    Futures.reportUnhandled(neighborStorage.getObject(nodeId).handle((result, failure) -> {
+      if (failure != null) {
+        logger.warn("receiveException({}) while retrieving a neighbor ({})", Futures.unwrap(failure), fNodeId);
+        return null;
+      }
+      logger.debug("Continue: neighborSeen ({}, {}) after getObject", fNodeId, fWhen);
 
-          final long previousWhen = (result!=null) ? ((Long)result).longValue() : 0;
-          logger.debug("Neighbor: {} previously seen at {}", fNodeId, previousWhen);
-          if (previousWhen >= fWhen) {
-            logger.debug("Neighbor: No update needed (new TS={})", fWhen);
-            return;
-          }
+      final long previousWhen = (result!=null) ? ((Long)result).longValue() : 0;
+      logger.debug("Neighbor: {} previously seen at {}", fNodeId, previousWhen);
+      if (previousWhen >= fWhen) {
+        logger.debug("Neighbor: No update needed (new TS={})", fWhen);
+        return null;
+      }
 
-          storeLastSeen(fNodeId, fWhen, previousWhen);
-        }
-        @Override
-        public void receiveException(Exception e) {
-          logger.warn("receiveException({}) while retrieving a neighbor ({})", e, fNodeId);
-        }
-      });
+      storeLastSeen(fNodeId, fWhen, previousWhen);
+      return null;
+    }), environment);
   }
 
   Id[][] getNeighborRanges() {
@@ -260,54 +257,52 @@ final class GlacierNeighborhood {
   }
 
   private void storeLastSeen(final Id fNodeId, final long fWhen, final long previousWhen) {
-    Futures.forward(neighborStorage.store(fNodeId, null, Long.valueOf(fWhen)), new Continuation<Object, Exception>() {
-        @Override
-        public void receiveResult(Object result) {
-          logger.debug("Continue: neighborSeen ({}, {}) after store", fNodeId, fWhen);
-          logger.debug("Neighbor: Updated {} from {} to {}", fNodeId, previousWhen, fWhen);
-          determineResponsibleRange();
-        }
-        @Override
-        public void receiveException(Exception e) {
-          logger.warn("receiveException({}) while storing a neighbor ({})", e, fNodeId);
-        }
-      });
+    Futures.reportUnhandled(neighborStorage.store(fNodeId, null, Long.valueOf(fWhen)).handle((_, failure) -> {
+      if (failure != null) {
+        logger.warn("receiveException({}) while storing a neighbor ({})", Futures.unwrap(failure), fNodeId);
+        return null;
+      }
+      logger.debug("Continue: neighborSeen ({}, {}) after store", fNodeId, fWhen);
+      logger.debug("Neighbor: Updated {} from {} to {}", fNodeId, previousWhen, fWhen);
+      determineResponsibleRange();
+      return null;
+    }), environment);
   }
 
   /**
    * Removes a stored neighbor that was last seen before earliestAcceptableDate.
    */
   private void expireIfStale(final Id thisNeighbor, final long earliestAcceptableDate) {
-    Futures.forward(neighborStorage.getObject(thisNeighbor), new Continuation<Object, Exception>() {
-      @Override
-      public void receiveResult(Object received) {
-        if (received==null) {
-          logger.warn("CNE: Cannot retrieve neighbor {}", thisNeighbor);
-          return;
-        }
+    Futures.reportUnhandled(neighborStorage.getObject(thisNeighbor).handle((received, failure) -> {
+      if (failure != null) {
+        logger.atWarn().log(() -> "CNE: Exception while retrieving neighbor "+thisNeighbor+", e="+Futures.unwrap(failure));
+        return null;
+      }
+      if (received==null) {
+        logger.warn("CNE: Cannot retrieve neighbor {}", thisNeighbor);
+        return null;
+      }
 
-        long lastSeen = ((Long)received).longValue();
-        if (lastSeen < earliestAcceptableDate) {
-          logger.info("CNE: Removing expired neighbor {} ({}<{})", thisNeighbor, lastSeen, earliestAcceptableDate);
-          Futures.forward(neighborStorage.unstore(thisNeighbor), new Continuation<Object, Exception>() {
-            @Override
-            public void receiveResult(Object result) {
-              logger.debug("CNE unstore successful: {}, returned {}", thisNeighbor, result);
-              determineResponsibleRange();
-            }
-            @Override
-            public void receiveException(Exception e) {
-              logger.atWarn().log(() -> "CNE unstore failed: "+thisNeighbor+", returned "+e);
-            }
-          });
-        } else {
-          logger.info("CNE: Neighbor {} still active, last seen {}", thisNeighbor, lastSeen);
-        }
+      long lastSeen = ((Long)received).longValue();
+      if (lastSeen < earliestAcceptableDate) {
+        logger.info("CNE: Removing expired neighbor {} ({}<{})", thisNeighbor, lastSeen, earliestAcceptableDate);
+        removeExpired(thisNeighbor);
+      } else {
+        logger.info("CNE: Neighbor {} still active, last seen {}", thisNeighbor, lastSeen);
       }
-      @Override
-      public void receiveException(Exception e) {
-        logger.atWarn().log(() -> "CNE: Exception while retrieving neighbor "+thisNeighbor+", e="+e);
+      return null;
+    }), environment);
+  }
+
+  private void removeExpired(final Id thisNeighbor) {
+    Futures.reportUnhandled(neighborStorage.unstore(thisNeighbor).handle((result, failure) -> {
+      if (failure != null) {
+        logger.atWarn().log(() -> "CNE unstore failed: "+thisNeighbor+", returned "+Futures.unwrap(failure));
+        return null;
       }
-    });
+      logger.debug("CNE unstore successful: {}, returned {}", thisNeighbor, result);
+      determineResponsibleRange();
+      return null;
+    }), environment);
   }
 }
