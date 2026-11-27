@@ -2,7 +2,6 @@ package rice.p2p.aggregation;
 
 import java.lang.reflect.Proxy;
 import java.nio.file.Path;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 
@@ -11,7 +10,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.slf4j.LoggerFactory;
-import rice.Continuation;
 import rice.Outcome;
 import rice.environment.Environment;
 import rice.p2p.commonapi.Id;
@@ -60,24 +58,10 @@ class ObjectRefresherTest {
     });
     AggregationSettings config = new AggregationSettings(AggregationConfig.fromParameters(env.getParameters()));
     ObjectRefresher testObj = new ObjectRefresher(objectStore, null, aggregateList, null, config, LoggerFactory.getLogger(ObjectRefresherTest.class));
-    List<Object[]> results = new ArrayList<>();
-    List<Exception> failures = new ArrayList<>();
+    List<Outcome<Boolean>> results = testObj.refresh(new Id[] {first, second}, new long[] {VERSION, VERSION}, new long[] {EXPIRATION, EXPIRATION}).getNow(null);
 
-    testObj.refresh(new Id[] {first, second}, new long[] {VERSION, VERSION}, new long[] {EXPIRATION, EXPIRATION}, new Continuation<Object[], Exception>() {
-      @Override
-      public void receiveResult(Object[] result) {
-        results.add(result);
-      }
-      @Override
-      public void receiveException(Exception e) {
-        failures.add(e);
-      }
-    });
-
-    assertEquals(List.of(), failures);
-    assertEquals(1, results.size());
-    assertEquals(2, results.get(0).length);
-    assertEquals(true, results.get(0)[0]);
-    assertInstanceOf(AggregationException.class, results.get(0)[1]);
+    assertEquals(2, results.size());
+    assertEquals(new Outcome.Success<Boolean>(true), results.get(0));
+    assertInstanceOf(AggregationException.class, ((Outcome.Failure<Boolean>) results.get(1)).cause());
   }
 }

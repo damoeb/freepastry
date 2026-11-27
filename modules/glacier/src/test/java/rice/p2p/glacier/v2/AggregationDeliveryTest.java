@@ -9,7 +9,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
-import rice.Futures;
 import rice.Outcome;
 import rice.environment.Environment;
 import rice.p2p.aggregation.AggregationImpl;
@@ -70,7 +69,7 @@ class AggregationDeliveryTest {
 
     Delivery inserted = deliver(env, () -> aggregation.insert(stored, inOneHour()));
     Delivery found = deliver(env, () -> aggregation.lookup(stored.getId()));
-    Delivery flushed = deliver(env, () -> Futures.<Boolean>call(continuation -> aggregation.flush(continuation)));
+    Delivery flushed = deliver(env, () -> aggregation.flush());
     Delivery foundInAggregate = deliver(env, () -> aggregation.lookup(stored.getId(), 0L));
     Delivery refreshed = deliver(env, () -> aggregation.refresh(new Id[] {stored.getId()}, new long[] {inOneHour() + 1000}));
     Delivery versionRefreshed = deliver(env, () -> aggregation.refresh(new Id[] {stored.getId()}, new long[] {0}, new long[] {inOneHour() + 2000}));

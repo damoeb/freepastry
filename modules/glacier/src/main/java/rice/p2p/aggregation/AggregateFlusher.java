@@ -36,12 +36,15 @@ advised of the possibility of such damage.
 *******************************************************************************/
 package rice.p2p.aggregation;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Queue;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 
 import org.slf4j.Logger;
-import rice.Continuation;
 import rice.Futures;
 import rice.p2p.commonapi.Id;
 import rice.p2p.commonapi.IdSet;
@@ -62,7 +65,9 @@ final class AggregateFlusher {
   private final AggregationSettings config;
   private final Logger logger;
 
-  private Continuation<? super Boolean, Exception> flushWait;
+  /** The requested flushes that wait for the running one, in the order of the requests. */
+  private final Queue<CompletableFuture<Boolean>> waitingFlushes;
+  private boolean isFlushing;
 
   AggregateFlusher(CachedStorage waitingList, AggregateList aggregateList, AggregateFactory aggregateFactory, AggregateStorer storer, AggregationSettings config, Logger logger) {
     this.waitingList = waitingList;
@@ -71,37 +76,48 @@ final class AggregateFlusher {
     this.storer = storer;
     this.config = config;
     this.logger = logger;
-    this.flushWait = null;
+    this.waitingFlushes = new ArrayDeque<CompletableFuture<Boolean>>();
+    this.isFlushing = false;
   }
 
-  void formAggregates(final Continuation<? super Boolean, Exception> command) {
-    if (flushWait != null) {
+  /**
+   * @return completed with true once this flush has built (or tried to build) its aggregates; a flush requested
+   *     while another one runs starts once that one completes
+   */
+  CompletableFuture<Boolean> formAggregates() {
+    CompletableFuture<Boolean> flushed = new CompletableFuture<Boolean>();
+    if (isFlushing) {
       logger.info("Flush in progress... daisy-chaining continuation");
-      final Continuation<? super Boolean, Exception> parent = flushWait;
-      flushWait = new Continuation<Boolean, Exception>() {
-        @Override
-        public void receiveResult(Boolean result) {
-          logger.info("Daisy-chain receiveResult(), restarting {}", command);
-          parent.receiveResult(result);
-          formAggregates(command);
-        }
-        @Override
-        public void receiveException(Exception e) {
-          logger.info("Daisy-chain receiveException(), restarting {}", command);
-          parent.receiveException(e);
-          formAggregates(command);
-        }
-      };
-      return;
+      waitingFlushes.add(flushed);
+      return flushed;
     }
 
-    flushWait = command;
+    run(flushed);
+    return flushed;
+  }
 
+  private void run(final CompletableFuture<Boolean> flushed) {
+    isFlushing = true;
+    var _ = flushOnce().whenComplete((result, failure) -> {
+      isFlushing = false;
+      if (failure != null)
+        flushed.completeExceptionally(Futures.unwrap(failure));
+      else
+        flushed.complete(result);
+
+      CompletableFuture<Boolean> next = waitingFlushes.poll();
+      if (next != null) {
+        logger.info("Daisy-chain completed, restarting {}", next);
+        run(next);
+      }
+    });
+  }
+
+  private CompletableFuture<Boolean> flushOnce() {
     IdSet waitingKeys = waitingList.scan();
     if (waitingKeys.numElements() == 0) {
       logger.info("NO BINS TO PACK");
-      flushComplete(Boolean.valueOf(true));
-      return;
+      return CompletableFuture.completedFuture(Boolean.TRUE);
     }
 
     logger.info("BIN PACKING STARTED");
@@ -111,36 +127,16 @@ final class AggregateFlusher {
     if (aggregates == null) {
       logger.warn("Waiting list seems to consist entirely of damaged objects -- please remove!");
       deleteDamagedObjects(deletionVector);
-      flushComplete(Boolean.valueOf(true));
-      return;
+      return CompletableFuture.completedFuture(Boolean.TRUE);
     }
 
     deleteDamagedObjects(deletionVector);
 
-    Continuation.MultiContinuation<Object[]> multiContinuation = new Continuation.MultiContinuation<Object[]>(new Continuation<Object[], Exception>() {
-      @Override
-      public void receiveResult(Object[] results) {
-        flushComplete(Boolean.valueOf(true));
-      }
-      @Override
-      public void receiveException(Exception e) {
-        flushComplete(e);
-      }
-    }, aggregates.size());
-
+    /* a failed aggregate does not fail the flush */
+    List<CompletableFuture<Object>> builds = new ArrayList<CompletableFuture<Object>>(aggregates.size());
     for (int i=0; i<aggregates.size(); i++)
-      new AggregateBuilder(i, aggregates.get(i), multiContinuation.getSubContinuation(i)).start();
-  }
-
-  private void flushComplete(Object result) {
-    if (flushWait != null) {
-      Continuation<? super Boolean, Exception> continuation = flushWait;
-      flushWait = null;
-      if (result instanceof Exception exception)
-        continuation.receiveException(exception);
-      else
-        continuation.receiveResult((Boolean) result);
-    }
+      builds.add(new AggregateBuilder(i, aggregates.get(i)).start());
+    return Futures.collect(builds).thenApply(_ -> Boolean.TRUE);
   }
 
   /**
@@ -216,15 +212,11 @@ final class AggregateFlusher {
   private void deleteDamagedObjects(List<Id> deletionVector) {
     for (final Id thisId : deletionVector) {
       logger.atInfo().log(() -> "Deleting object "+thisId.toStringFull()+" from waiting list (broken metadata)");
-      Futures.forward(waitingList.unstore(thisId), new Continuation<Boolean, Exception>() {
-        @Override
-        public void receiveResult(Boolean result) {
+      var _ = waitingList.unstore(thisId).whenComplete((_, failure) -> {
+        if (failure != null)
+          logger.warn("Cannot delete: {}, e=", thisId, Futures.unwrap(failure));
+        else
           logger.debug("Successfully deleted: {}", thisId);
-        }
-        @Override
-        public void receiveException(Exception e) {
-          logger.warn("Cannot delete: {}, e=", thisId, e);
-        }
       });
     }
   }
@@ -233,80 +225,63 @@ final class AggregateFlusher {
    * Builds one aggregate: fetches its components from the waiting list one after the other, stores the
    * aggregate, and then removes the components from the waiting list.
    */
-  private final class AggregateBuilder implements Continuation<Object, Exception> {
+  private final class AggregateBuilder {
     private final int index;
     private final ObjectDescriptor[] desc;
     private final ExpiringPastContent[] contents;
     private final long aggrExpiration;
-    private final Continuation<Object, Exception> command;
-    private int currentQuery = 0;
 
-    AggregateBuilder(int index, ObjectDescriptor[] desc, Continuation<Object, Exception> command) {
+    AggregateBuilder(int index, ObjectDescriptor[] desc) {
       this.index = index;
       this.desc = desc;
       this.contents = new ExpiringPastContent[desc.length];
       this.aggrExpiration = AggregateStorer.chooseAggregateLifetime(desc);
-      this.command = command;
     }
 
-    void start() {
-      logger.debug("Retrieving #{}.0: {}", index, desc[0].getKey());
-      Futures.forward(waitingList.getObject(new VersionKey(desc[0].getKey(), desc[0].getVersion())), this);
+    /**
+     * @return completed once the components are removed from the waiting list; failed if a step failed
+     */
+    CompletableFuture<Object> start() {
+      return fetchFrom(0).thenCompose(_ -> storeAggregate()).thenCompose(_ -> unstoreComponents());
     }
 
-    @Override
-    public void receiveResult(Object result) {
-      if ((result!=null) && (result instanceof ExpiringPastContent gcPastContent)) {
-        contents[currentQuery++] = gcPastContent;
-        if (currentQuery < desc.length) {
-          logger.debug("Retrieving #{}.{}: {}", index, currentQuery, desc[currentQuery].getKey());
-          Futures.forward(waitingList.getObject(new VersionKey(desc[currentQuery].getKey(), desc[currentQuery].getVersion())), this);
-        } else {
-          storeAggregate();
+    private CompletableFuture<Void> fetchFrom(final int currentQuery) {
+      if (currentQuery >= desc.length)
+        return CompletableFuture.completedFuture(null);
+
+      logger.debug("Retrieving #{}.{}: {}", index, currentQuery, desc[currentQuery].getKey());
+      return waitingList.getObject(new VersionKey(desc[currentQuery].getKey(), desc[currentQuery].getVersion())).handle((result, failure) -> {
+        if (failure != null) {
+          Throwable cause = Futures.unwrap(failure);
+          logger.atWarn().log(() -> "Exception while building aggregate: "+cause);
+          throw new CompletionException(cause);
         }
-      } else {
-        logger.warn("Aggregation cannot retrieve {} (found o={})", desc[currentQuery].getKey(), result);
-        command.receiveException(new AggregationException("Cannot retrieve object from waiting list: "+desc[currentQuery].getKey()));
-      }
+        if (!(result instanceof ExpiringPastContent gcPastContent)) {
+          logger.warn("Aggregation cannot retrieve {} (found o={})", desc[currentQuery].getKey(), result);
+          throw new CompletionException(new AggregationException("Cannot retrieve object from waiting list: "+desc[currentQuery].getKey()));
+        }
+        contents[currentQuery] = gcPastContent;
+        return currentQuery + 1;
+      }).thenCompose(this::fetchFrom);
     }
 
-    @Override
-    public void receiveException(Exception e) {
-      logger.atWarn().log(() -> "Exception while building aggregate: "+e);
-      command.receiveException(e);
-    }
-
-    private void storeAggregate() {
+    private CompletableFuture<Boolean> storeAggregate() {
       Id[] pointers = aggregateList.getSomePointers(config.getNominalReferenceCount(), config.getMaxPointersPerAggregate(), null);
-      storer.storeAggregate(aggregateFactory.buildAggregate(contents, pointers), aggrExpiration, desc, pointers, new Continuation<Boolean, Exception>() {
-        @Override
-        public void receiveResult(Boolean result) {
-          unstoreComponents();
-        }
-        @Override
-        public void receiveException(Exception e) {
-          logger.warn("Exception while storing new aggregate: ", e);
-          command.receiveException(e);
-        }
+      return storer.storeAggregate(aggregateFactory.buildAggregate(contents, pointers), aggrExpiration, desc, pointers).whenComplete((_, failure) -> {
+        if (failure != null)
+          logger.warn("Exception while storing new aggregate: ", Futures.unwrap(failure));
       });
     }
 
-    private void unstoreComponents() {
-      final Continuation.MultiContinuation<Object[]> multiContinuation = new Continuation.MultiContinuation<Object[]>(command, desc.length);
+    private CompletableFuture<Object> unstoreComponents() {
+      List<CompletableFuture<Boolean>> unstores = new ArrayList<CompletableFuture<Boolean>>(desc.length);
       for (int i=0; i<desc.length; i++) {
-        final Continuation<Object, Exception> subContinuation = multiContinuation.getSubContinuation(i);
-        Futures.forward(waitingList.unstore(new VersionKey(desc[i].getKey(), desc[i].getVersion())), new Continuation<Boolean, Exception>() {
-          @Override
-          public void receiveResult(Boolean result) {
-            subContinuation.receiveResult(result);
-          }
-          @Override
-          public void receiveException(Exception e) {
-            logger.warn("Exception while unstoring aggregate component: ", e);
-            subContinuation.receiveException(e);
-          }
-        });
+        unstores.add(waitingList.unstore(new VersionKey(desc[i].getKey(), desc[i].getVersion())).whenComplete((_, failure) -> {
+          if (failure != null)
+            logger.warn("Exception while unstoring aggregate component: ", Futures.unwrap(failure));
+        }));
       }
+      return Futures.collect(unstores).thenApply(outcomes -> outcomes);
     }
   }
 }

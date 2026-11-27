@@ -40,15 +40,14 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.slf4j.Logger;
-import rice.Continuation;
 import rice.Futures;
 import rice.environment.time.TimeSource;
 import rice.p2p.commonapi.Id;
 import rice.p2p.past.Past;
-import rice.p2p.past.PastContent;
 import rice.p2p.past.PastContentHandle;
 import rice.p2p.past.gc.ExpiringPast;
 import rice.p2p.past.gc.ExpiringPastContent;
@@ -86,33 +85,37 @@ final class AggregateTree {
     this.rebuildInProgress = false;
   }
 
-  void setHandle(Id handle, Continuation<? super Boolean, Exception> command) {
+  /**
+   * Makes the aggregate with the given id the root, and rebuilds the aggregate list from it.
+   *
+   * @return completed with true once the aggregate list is rebuilt; failed with an AggregationException if the
+   *     handle is null or the root aggregate cannot be read
+   */
+  CompletableFuture<Boolean> setHandle(Id handle) {
     logger.info("setHandle({})", handle);
 
     if (handle == null) {
-      command.receiveException(new AggregationException("Illegal handle"));
-      return;
+      return CompletableFuture.failedFuture(new AggregationException("Illegal handle"));
     }
 
     if (aggregateList.getAggregateDescriptor(handle) != null) {
       logger.info("Rebuild: Handle {} is already covered by current root", handle);
-      command.receiveResult(Boolean.valueOf(true));
-      return;
+      return CompletableFuture.completedFuture(Boolean.TRUE);
     }
 
     aggregateList.setRoot(handle);
-    rebuildAggregateList(command);
+    return rebuildAggregateList();
   }
 
   /**
    * Inserts a pointer array if more than one aggregate is disconnected from the tree, or else makes the only
    * disconnected aggregate the root.
    */
-  void reconnectTree() {
+  CompletableFuture<Void> reconnectTree() {
 
     if (rebuildInProgress) {
       logger.info("Skipping connectivity check (rebuild in progress)");
-      return;
+      return CompletableFuture.completedFuture(null);
     }
 
     logger.info("Checking for disconnections");
@@ -126,38 +129,35 @@ final class AggregateTree {
         aggregateList.setRoot(newRoot);
       logger.info("No aggregates disconnected (n={})", disconnected.length);
       logger.atDebug().log(() -> "root="+((aggregateList.getRoot() == null) ? "null" : aggregateList.getRoot().toStringFull()));
-      return;
+      return CompletableFuture.completedFuture(null);
     }
 
     logger.info("Found {} disconnected aggregates; inserting pointer array", disconnected.length);
-    storer.storeAggregate(
+    return storer.storeAggregate(
       aggregateFactory.buildAggregate(new ExpiringPastContent[] {}, disconnected),
       timeSource.currentTimeMillis() + config.getPointerArrayLifetime(),
       new ObjectDescriptor[] {},
-      disconnected,
-      new Continuation<Boolean, Exception>() {
-        @Override
-        public void receiveResult(Boolean result) {
-          logger.debug("Successfully inserted pointer array");
-        }
-        @Override
-        public void receiveException(Exception e) {
-          logger.warn("Error while inserting pointer array: ", e);
-        }
-      }
-    );
+      disconnected
+    ).handle((_, failure) -> {
+      if (failure != null)
+        logger.warn("Error while inserting pointer array: ", Futures.unwrap(failure));
+      else
+        logger.debug("Successfully inserted pointer array");
+      return null;
+    });
   }
 
-  private void rebuildAggregateList(final Continuation<? super Boolean, Exception> command) {
+  private CompletableFuture<Boolean> rebuildAggregateList() {
     logger.info("rebuildAggregateList({})", aggregateList.getRoot());
     if (aggregateList.getRoot() == null) {
       logger.warn("rebuildAggregateList invoked while rootKey is null");
-      command.receiveException(new AggregationException("Set handle first!"));
-      return;
+      return CompletableFuture.failedFuture(new AggregationException("Set handle first!"));
     }
 
     rebuildInProgress = true;
-    new Rebuild(command).fetch(aggregateList.getRoot());
+    Rebuild rebuild = new Rebuild();
+    rebuild.fetch(aggregateList.getRoot());
+    return rebuild.done;
   }
 
   /**
@@ -170,13 +170,9 @@ final class AggregateTree {
     private final List<Id> keysInProgress = Collections.synchronizedList(new ArrayList<Id>());
     private final List<Id> keysPostponed = Collections.synchronizedList(new ArrayList<Id>());
     private final List<Id> keysDone = Collections.synchronizedList(new ArrayList<Id>());
-    private final Continuation<? super Boolean, Exception> command;
+    private final CompletableFuture<Boolean> done = new CompletableFuture<Boolean>();
     // a lookup that completes on the calling thread finishes the run inside the loop that started it
     private final AtomicBoolean finished = new AtomicBoolean();
-
-    Rebuild(Continuation<? super Boolean, Exception> command) {
-      this.command = command;
-    }
 
     void fetch(final Id fromKey) {
       keysInProgress.add(fromKey);
@@ -186,16 +182,26 @@ final class AggregateTree {
     /** Starts the lookup of a key that is already in {@code keysInProgress}. */
     private void startLookup(final Id fromKey) {
       logger.atInfo().log(() -> "Rebuild: Fetching handles for aggregate " + fromKey.toStringFull());
-      Futures.forward(aggregateStore.lookupHandles(fromKey, MAX_HANDLES), new Continuation<PastContentHandle[], Exception>() {
-        @Override
-        public void receiveResult(PastContentHandle[] results) {
+      step(aggregateStore.lookupHandles(fromKey, MAX_HANDLES), (results, failure) -> {
+        if (failure != null) {
+          failed(fromKey, failure);
+        } else {
           logger.debug("Got handles for {}", fromKey);
           handlesReceived(fromKey, results);
         }
-        @Override
-        public void receiveException(Exception e) {
-          failed(fromKey, e);
-        }
+      });
+    }
+
+    /**
+     * Runs the next step once {@code operation} completes; what the step throws fails the rebuild.
+     */
+    private <T> void step(CompletableFuture<T> operation, java.util.function.BiConsumer<? super T, ? super Throwable> next) {
+      var _ = operation.handle((value, failure) -> {
+        next.accept(value, (failure == null) ? null : Futures.unwrap(failure));
+        return null;
+      }).exceptionally(thrown -> {
+        done.completeExceptionally(Futures.unwrap(thrown));
+        return null;
       });
     }
 
@@ -221,18 +227,13 @@ final class AggregateTree {
 
       final PastContentHandle thisHandle = bestHandle;
       logger.debug("Fetching {}", thisHandle);
-      Futures.forward(aggregateStore.fetch(thisHandle), new Continuation<PastContent, Exception>() {
-        @Override
-        public void receiveResult(PastContent result) {
-          if (result instanceof Aggregate aggregate) {
-            aggregateFetched(fromKey, thisHandle, aggregate);
-          } else {
-            failed(fromKey, new AggregationException("Fetch failed: "+fromKey+", returned "+result));
-          }
-        }
-        @Override
-        public void receiveException(Exception e) {
-          failed(fromKey, e);
+      step(aggregateStore.fetch(thisHandle), (result, failure) -> {
+        if (failure != null) {
+          failed(fromKey, failure);
+        } else if (result instanceof Aggregate aggregate) {
+          aggregateFetched(fromKey, thisHandle, aggregate);
+        } else {
+          failed(fromKey, new AggregationException("Fetch failed: "+fromKey+", returned "+result));
         }
       });
     }
@@ -292,7 +293,7 @@ final class AggregateTree {
         aggregateList.writeToDisk();
         rebuildInProgress = false;
         logger.info("Rebuild: Completed; {} aggregates checked", keysDone.size());
-        command.receiveResult(Boolean.valueOf(true));
+        done.complete(Boolean.TRUE);
       }
     }
 
@@ -302,9 +303,11 @@ final class AggregateTree {
      */
     private void restoreInObjectStore(final ExpiringPastContent objData) {
       logger.debug("Checking whether {}v{} is in object store...", objData.getId(), objData.getVersion());
-      Futures.forward(objectStore.lookupHandles(objData.getId(), 1), new Continuation<PastContentHandle[], Exception>() {
-        @Override
-        public void receiveResult(PastContentHandle[] rawHandles) {
+      step(objectStore.lookupHandles(objData.getId(), 1), (rawHandles, failure) -> {
+          if (failure != null) {
+            logger.debug("Cannot retrieve handles for object {}v{} to be restored; e=", objData.getId(), objData.getVersion(), failure);
+            return;
+          }
           PastContentHandle[] result = (rawHandles != null) ? ((PastContentHandle[])rawHandles) : new PastContentHandle[] {};
           logger.atDebug().log(() -> "Handles for "+objData.getId()+"v"+objData.getVersion()+": "+Arrays.toString(result)+" ("+result.length+", PCH="+(rawHandles != null)+")");
           boolean gotOne = false;
@@ -320,26 +323,17 @@ final class AggregateTree {
             logger.debug("Got it");
           } else {
             logger.debug("Ain't got it... reinserting");
-            Futures.forward(objectStore.insert(objData), new Continuation<Boolean[], Exception>() {
-              @Override
-              public void receiveResult(Boolean[] results) {
+            var _ = objectStore.insert(objData).whenComplete((results, insertFailure) -> {
+              if (insertFailure != null)
+                logger.debug("Reinsert {}v{} failed, exception=", objData.getId(), objData.getVersion(), Futures.unwrap(insertFailure));
+              else
                 logger.debug("Reinsert {}v{} ok, result={}", objData.getId(), objData.getVersion(), results);
-              }
-              @Override
-              public void receiveException(Exception e) {
-                logger.debug("Reinsert {}v{} failed, exception=", objData.getId(), objData.getVersion(), e);
-              }
             });
           }
-        }
-        @Override
-        public void receiveException(Exception e) {
-          logger.debug("Cannot retrieve handles for object {}v{} to be restored; e=", objData.getId(), objData.getVersion(), e);
-        }
       });
     }
 
-    private void failed(Id fromKey, Exception e) {
+    private void failed(Id fromKey, Throwable e) {
       logger.warn("Rebuild: Exception ", e);
       keysInProgress.remove(fromKey);
       keysDone.add(fromKey);
@@ -347,10 +341,10 @@ final class AggregateTree {
       if (keysInProgress.isEmpty() && keysPostponed.isEmpty() && finished.compareAndSet(false, true)) {
         rebuildInProgress = false;
         if (aggregateList.isEmpty()) {
-          command.receiveException(new AggregationException("Cannot read root aggregate! -- retry later"));
+          done.completeExceptionally(new AggregationException("Cannot read root aggregate! -- retry later"));
         } else {
           aggregateList.writeToDisk();
-          command.receiveResult(Boolean.valueOf(true));
+          done.complete(Boolean.TRUE);
         }
       }
 

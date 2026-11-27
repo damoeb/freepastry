@@ -36,12 +36,17 @@ advised of the possibility of such damage.
 *******************************************************************************/
 package rice.p2p.aggregation;
 
-import java.util.Arrays;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Iterator;
+import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.function.BiFunction;
 
 import org.slf4j.Logger;
-import rice.Continuation;
 import rice.Futures;
+import rice.Outcome;
 import rice.p2p.commonapi.Id;
 import rice.p2p.glacier.VersionKey;
 import rice.p2p.glacier.VersioningPast;
@@ -50,7 +55,6 @@ import rice.p2p.past.PastContent;
 import rice.p2p.past.PastImpl;
 import rice.p2p.past.gc.ExpiringPast;
 import rice.p2p.past.gc.ExpiringPastContent;
-import rice.p2p.past.gc.RefreshOutcomes;
 import rice.persistence.CachedStorage;
 
 /**
@@ -59,10 +63,7 @@ import rice.persistence.CachedStorage;
  * {@code maxReaggregationPerRefresh} per refresh).
  */
 final class ObjectRefresher {
-  /**
-   * Returned by the steps of a {@link RefreshRun} that complete asynchronously (or abort the run).
-   */
-  private static final Object PENDING = new Object();
+  private static final Outcome<Boolean> REFRESHED = new Outcome.Success<Boolean>(true);
 
   private final Past objectStore;
   private final CachedStorage waitingList;
@@ -80,42 +81,48 @@ final class ObjectRefresher {
     this.logger = logger;
   }
 
-  void refresh(final Id[] ids, final long[] expirations, final Continuation<? super Object[], Exception> command) {
+  private static Outcome<Boolean> failure(Throwable cause) {
+    return new Outcome.Failure<Boolean>(cause);
+  }
+
+  /**
+   * Refreshes the newest versions of the objects: in the object store, then one after the other in the aggregate
+   * list or the waiting list.
+   *
+   * @return one outcome per id, in the order of the ids, as the aggregate list or the waiting list refreshed it;
+   *     failed with an AggregationException if the aggregate list is inconsistent
+   */
+  CompletableFuture<List<Outcome<Boolean>>> refresh(final Id[] ids, final long[] expirations) {
     if (ids.length < 1) {
-      command.receiveResult(new Boolean[] {});
-      return;
+      return CompletableFuture.completedFuture(List.of());
     }
 
     logger.info("Refreshing {} keys", ids.length);
 
-    refreshInObjectStore(ids, expirations, new Continuation<Object, Exception>() {
-      @Override
-      public void receiveResult(Object received) {
-        Object[] result;
-        if (received instanceof Object[] array) {
-          result = array;
-        } else {
-          logger.warn("refresh: ObjectStore result is of incorrect type; expected Object[], got {}", received);
-          result = new Object[ids.length];
-          for (int i=0; i<ids.length; i++)
-            result[i] = received;
-        }
-
-        refreshInAggregates(ids, expirations, result, command);
-      }
-      @Override
-      public void receiveException(Exception e) {
-        Object[] result = new Object[ids.length];
+    return refreshInObjectStore(ids, expirations).handle((outcomes, failure) -> {
+      List<Outcome<Boolean>> result = new ArrayList<Outcome<Boolean>>(ids.length);
+      if (failure != null) {
+        Throwable cause = Futures.unwrap(failure);
+        logger.warn("", cause);
         for (int i=0; i<ids.length; i++)
-          result[i] = e;
-        logger.warn("", e);
-        refreshInAggregates(ids, expirations, result, command);
+          result.add(failure(cause));
+      } else {
+        for (int i=0; i<ids.length; i++)
+          result.add((i < outcomes.size()) ? outcomes.get(i) : failure(new AggregationException("Object store returned "+outcomes.size()+" results for "+ids.length+" ids")));
       }
-    });
+      return result;
+    }).thenCompose(result -> refreshInAggregates(ids, expirations, result));
   }
 
-  void refresh(final Id[] ids, final long[] versions, final long[] expirations, final Continuation<? super Object[], Exception> command) {
-    final Object result[] = new Object[ids.length];
+  /**
+   * Refreshes the given versions of the objects in the aggregate list and, if it supports versions, in the object
+   * store.
+   *
+   * @return one outcome per id, in the order of the ids: a Success if both refreshed it, else the Failure of the
+   *     aggregate list or of the object store
+   */
+  CompletableFuture<List<Outcome<Boolean>>> refresh(final Id[] ids, final long[] versions, final long[] expirations) {
+    final List<Outcome<Boolean>> result = new ArrayList<Outcome<Boolean>>(ids.length);
 
     for (int i=0; i<ids.length; i++) {
       logger.info("Refresh({}v{}, expiration={})", ids[i], versions[i], expirations[i]);
@@ -124,105 +131,97 @@ final class ObjectRefresher {
       if (aggregate!=null) {
         int objDescIndex = aggregate.lookupSpecific(ids[i], versions[i]);
         if (objDescIndex < 0) {
-          result[i] = new AggregationException("Inconsistency detected in aggregate list -- try restarting the application");
+          result.add(failure(new AggregationException("Inconsistency detected in aggregate list -- try restarting the application")));
         } else {
           if (aggregate.getObjects()[objDescIndex].getRefreshedLifetime() < expirations[i])
             aggregateList.setObjectRefreshedLifetime(aggregate, objDescIndex, expirations[i]);
 
-          result[i] = Boolean.valueOf(true);
+          result.add(REFRESHED);
         }
-      } else result[i] = new AggregationException("Not found");
+      } else result.add(failure(new AggregationException("Not found")));
     }
 
-    if (objectStore instanceof VersioningPast versioningPast) {
-      Futures.forward(versioningPast.refresh(ids, versions, expirations).thenApply(RefreshOutcomes::toArray), new Continuation<Object[], Exception>() {
-        @Override
-        public void receiveResult(Object[] results) {
-          if (results != null) {
-            for (int i=0; i<result.length; i++) {
-              if (!(result[i] instanceof Boolean))
-                continue;
-
-              if (i >= results.length)
-                result[i] = new AggregationException("Object store returned "+results.length+" results for "+result.length+" ids");
-              else if (!(results[i] instanceof Boolean))
-                result[i] = results[i];
-            }
-          } else {
-            Exception e = new AggregationException("Object store returns unexpected result: "+Arrays.toString(results));
-            for (int i=0; i<result.length; i++)
-              result[i] = e;
-          }
-
-          command.receiveResult(result);
-        }
-        @Override
-        public void receiveException(Exception e) {
-          command.receiveException(e);
-        }
-      });
-    } else {
-      command.receiveResult(result);
+    if (!(objectStore instanceof VersioningPast versioningPast)) {
+      return CompletableFuture.completedFuture(Collections.unmodifiableList(result));
     }
+
+    return versioningPast.refresh(ids, versions, expirations).thenApply(results -> {
+      if (results != null) {
+        for (int i=0; i<result.size(); i++) {
+          if (!result.get(i).isSuccess())
+            continue;
+
+          if (i >= results.size())
+            result.set(i, failure(new AggregationException("Object store returned "+results.size()+" results for "+result.size()+" ids")));
+          else if (!results.get(i).isSuccess())
+            result.set(i, results.get(i));
+        }
+      } else {
+        Exception e = new AggregationException("Object store returns unexpected result: null");
+        for (int i=0; i<result.size(); i++)
+          result.set(i, failure(e));
+      }
+
+      return Collections.unmodifiableList(result);
+    });
   }
 
-  private void refreshInObjectStore(Id[] ids, long[] expirations, Continuation<Object, Exception> command) {
+  private CompletableFuture<List<Outcome<Boolean>>> refreshInObjectStore(Id[] ids, long[] expirations) {
     if (objectStore instanceof ExpiringPast gcPast) {
-      Futures.forward(gcPast.refresh(ids, expirations).thenApply(RefreshOutcomes::toArray), command);
-    } else {
-      // same contract as ExpiringPast.refresh: one result per id
-      Object[] result = new Object[ids.length];
-      Arrays.fill(result, true);
-      command.receiveResult(result);
+      return gcPast.refresh(ids, expirations);
     }
+    // same contract as ExpiringPast.refresh: one result per id
+    return CompletableFuture.completedFuture(Collections.nCopies(ids.length, REFRESHED));
   }
 
-  private void refreshInAggregates(Id[] ids, long[] expirations, Object[] result, final Continuation<? super Object[], Exception> command) {
-    Continuation<Object[], Exception> continuation = new Continuation<Object[], Exception>() {
-      @Override
-      public void receiveResult(Object[] results) {
-        aggregateList.writeToDisk();
-        command.receiveResult(results);
-      }
-      @Override
-      public void receiveException(Exception e) {
-        logger.warn("", e);
-        command.receiveException(e);
-      }
-    };
-
+  private CompletableFuture<List<Outcome<Boolean>>> refreshInAggregates(Id[] ids, long[] expirations, List<Outcome<Boolean>> result) {
     logger.info("refreshInternal: Accepted {} keys, starting with first key...", ids.length);
-    new RefreshRun(ids, expirations, result, continuation).receiveResult(null);
+    return new RefreshRun(ids, expirations, result).start().handle((results, failure) -> {
+      if (failure != null) {
+        Throwable cause = Futures.unwrap(failure);
+        logger.warn("", cause);
+        throw new CompletionException(cause);
+      }
+      aggregateList.writeToDisk();
+      return results;
+    });
   }
 
   /**
    * Refreshes the objects one after the other in the aggregate list or the waiting list. Each step either
-   * returns its result right away, or returns {@link #PENDING} and later reports to this continuation.
+   * returns its outcome right away, or returns null and later reports it to {@link #stepDone}.
    */
-  private final class RefreshRun implements Continuation<Object, Exception> {
+  private final class RefreshRun {
     private final Id[] ids;
     private final long[] expirations;
-    private final Object[] result;
-    private final Continuation<? super Object[], Exception> command;
+    private final List<Outcome<Boolean>> result;
+    private final CompletableFuture<List<Outcome<Boolean>>> done = new CompletableFuture<List<Outcome<Boolean>>>();
     private int objectsMissing = 0;
     private int objectsFetched = 0;
     private int currentIndex = -1;
 
-    RefreshRun(Id[] ids, long[] expirations, Object[] result, Continuation<? super Object[], Exception> command) {
+    RefreshRun(Id[] ids, long[] expirations, List<Outcome<Boolean>> result) {
       this.ids = ids;
       this.expirations = expirations;
       this.result = result;
-      this.command = command;
     }
 
-    @Override
-    public void receiveResult(Object received) {
-      Object lastResult = received;
+    CompletableFuture<List<Outcome<Boolean>>> start() {
+      stepDone(null);
+      return done;
+    }
+
+    /**
+     * Records the outcome of the current object (there is none before the first one), and refreshes the next
+     * ones until one of them completes asynchronously.
+     */
+    private void stepDone(Outcome<Boolean> received) {
+      Outcome<Boolean> lastResult = received;
       while (true) {
         if (currentIndex >= 0) {
           logger.debug("receiveResult({}) for index {}, length={}", lastResult, currentIndex, ids.length);
           if (logger.isDebugEnabled()) logger.debug("Internal refresh of "+ids[currentIndex].toStringFull()+" returned "+lastResult);
-          result[currentIndex] = lastResult;
+          result.set(currentIndex, lastResult);
         }
 
         /* If we completed the entire list, return */
@@ -234,17 +233,24 @@ final class ObjectRefresher {
         }
 
         lastResult = refreshObject(ids[currentIndex], expirations[currentIndex]);
-        @SuppressWarnings("ReferenceEquality") // PENDING is a sentinel instance
-        boolean pending = lastResult == PENDING;
-        if (pending)
+        if (lastResult == null)
           return;
       }
     }
 
-    @Override
-    public void receiveException(Exception e) {
+    private void stepFailed(Throwable e) {
       logger.atWarn().setCause(e).log(() -> "Exception while refreshing "+ids[currentIndex].toStringFull()+", e=");
-      receiveResult(e);
+      stepDone(failure(e));
+    }
+
+    /**
+     * Runs the next step once {@code operation} completes; what the step throws fails the whole run.
+     */
+    private <T> void then(CompletableFuture<T> operation, BiFunction<? super T, ? super Throwable, Void> step) {
+      var _ = operation.handle((value, failure) -> step.apply(value, (failure == null) ? null : Futures.unwrap(failure))).exceptionally(thrown -> {
+        done.completeExceptionally(Futures.unwrap(thrown));
+        return null;
+      });
     }
 
     private void complete() {
@@ -253,17 +259,20 @@ final class ObjectRefresher {
 
       int nOK = 0;
       for (int i=0; i<ids.length; i++)
-        if (result[i] instanceof Boolean)
+        if (result.get(i).isSuccess())
           nOK ++;
 
       logger.info("refreshInternal: Processed {} keys, completed {}", ids.length, nOK);
       for (int i=0; i<ids.length; i++)
-        if (logger.isTraceEnabled()) logger.trace(" - "+ids[i].toStringFull()+": "+result[i]);
+        if (logger.isTraceEnabled()) logger.trace(" - "+ids[i].toStringFull()+": "+result.get(i));
 
-      command.receiveResult(result);
+      done.complete(Collections.unmodifiableList(new ArrayList<Outcome<Boolean>>(result)));
     }
 
-    private Object refreshObject(final Id id, final long expiration) {
+    /**
+     * @return the outcome, or null if the step completes asynchronously (or aborted the run)
+     */
+    private Outcome<Boolean> refreshObject(final Id id, final long expiration) {
       logger.atInfo().log(() -> "Refresh("+id.toStringFull()+", expiration="+expiration+") started");
 
       /* In the common case, the aggregate is in the list, and we can simply update its lifetime there */
@@ -287,25 +296,25 @@ final class ObjectRefresher {
       objectsMissing ++;
       if (!config.isAddMissingAfterRefresh()) {
         logger.atWarn().log(() -> "Refresh: Refreshed object not found in any aggregate: "+id.toStringFull());
-        return Boolean.valueOf(true);
+        return REFRESHED;
       }
 
       if (objectsFetched >= config.getMaxReaggregationPerRefresh()) {
         logger.atDebug().log(() -> "Refresh: Limit of "+config.getMaxReaggregationPerRefresh()+" reaggregations exceeded; postponing id="+id.toStringFull());
-        return Boolean.valueOf(true);
+        return REFRESHED;
       }
 
       objectsFetched ++;
       reaggregate(id, expiration);
-      return PENDING;
+      return null;
     }
 
-    private Object refreshInAggregateList(AggregateDescriptor aggregate, Id id, long expiration) {
+    private Outcome<Boolean> refreshInAggregateList(AggregateDescriptor aggregate, Id id, long expiration) {
       int objDescIndex = aggregate.lookupNewest(id);
       if (objDescIndex < 0) {
         logger.warn("NL: Aggregate found, but object not found in aggregate?!? -- aborted");
-        command.receiveException(new AggregationException("Inconsistency detected in aggregate list -- try restarting the application"));
-        return PENDING;
+        done.completeExceptionally(new AggregationException("Inconsistency detected in aggregate list -- try restarting the application"));
+        return null;
       }
 
       if (aggregate.getObjects()[objDescIndex].getRefreshedLifetime() < expiration) {
@@ -315,33 +324,31 @@ final class ObjectRefresher {
         logger.debug("Expiration is {} already, no update needed", aggregate.getObjects()[objDescIndex].getRefreshedLifetime());
       }
 
-      return Boolean.valueOf(true);
+      return REFRESHED;
     }
 
-    private Object refreshInWaitingList(final VersionKey versionKey, long expiration) {
+    private Outcome<Boolean> refreshInWaitingList(final VersionKey versionKey, long expiration) {
       ObjectDescriptor thisObject = (ObjectDescriptor) waitingList.getMetadata(versionKey);
       logger.atInfo().log(() -> "Refreshing in waiting list: " + versionKey.toStringFull());
 
       if (thisObject == null) {
         logger.atWarn().log(() -> "Broken object in waiting list: " + versionKey.toStringFull() + ", removing...");
-        Futures.forward(waitingList.unstore(versionKey), new Continuation<Boolean, Exception>() {
-          @Override
-          public void receiveResult(Boolean result) {
-            logger.atInfo().log(() -> "Broken object "+versionKey.toStringFull()+" removed successfully");
-            RefreshRun.this.receiveResult(new AggregationException("Object in waiting list, but broken: "+versionKey.toStringFull()));
-          }
-          @Override
-          public void receiveException(Exception e) {
+        then(waitingList.unstore(versionKey), (_, e) -> {
+          if (e != null) {
             logger.atWarn().setCause(e).log(() -> "Cannot remove broken object "+versionKey.toStringFull()+" from waiting list (exception: "+e+")");
-            RefreshRun.this.receiveResult(new AggregationException("Object broken, in waiting list, and cannot remove: "+versionKey.toStringFull()+" (e="+e+")"));
+            stepDone(failure(new AggregationException("Object broken, in waiting list, and cannot remove: "+versionKey.toStringFull()+" (e="+e+")")));
+          } else {
+            logger.atInfo().log(() -> "Broken object "+versionKey.toStringFull()+" removed successfully");
+            stepDone(failure(new AggregationException("Object in waiting list, but broken: "+versionKey.toStringFull())));
           }
+          return null;
         });
-        return PENDING;
+        return null;
       }
 
       if (thisObject.getRefreshedLifetime() >= expiration) {
         logger.atDebug().log(() -> "Object found in waiting list and no update needed: "+versionKey.toStringFull());
-        return Boolean.valueOf(true);
+        return REFRESHED;
       }
 
       ObjectDescriptor newDescriptor = new ObjectDescriptor(
@@ -349,40 +356,34 @@ final class ObjectRefresher {
         expiration, thisObject.getSize()
       );
 
-      Futures.forward(waitingList.setMetadata(versionKey, newDescriptor), new Continuation<Boolean, Exception>() {
-        @Override
-        public void receiveResult(Boolean result) {
-          logger.atDebug().log(() -> "Refreshed metadata written ok for "+versionKey.toStringFull());
-          RefreshRun.this.receiveResult(Boolean.valueOf(true));
-        }
-        @Override
-        public void receiveException(Exception e) {
+      then(waitingList.setMetadata(versionKey, newDescriptor), (_, e) -> {
+        if (e != null) {
           logger.atWarn().setCause(e).log(() -> "Cannot refresh waiting object "+versionKey.toStringFull()+", e=");
-          RefreshRun.this.receiveResult(new AggregationException("Cannot refresh waiting object "+versionKey.toStringFull()+", setMetadata() failed (e="+e+")"));
+          stepDone(failure(new AggregationException("Cannot refresh waiting object "+versionKey.toStringFull()+", setMetadata() failed (e="+e+")")));
+        } else {
+          logger.atDebug().log(() -> "Refreshed metadata written ok for "+versionKey.toStringFull());
+          stepDone(REFRESHED);
         }
+        return null;
       });
-      return PENDING;
+      return null;
     }
 
     /**
      * Looks the object up in the object store and adds it to the waiting list again.
      */
     private void reaggregate(final Id id, final long expiration) {
-      Futures.forward(objectStore.lookup(id, false), new Continuation<PastContent, Exception>() {
-        @Override
-        public void receiveResult(PastContent result) {
-          if (result != null) {
-            addMissingObject(id, expiration, result);
-          } else {
-            logger.atWarn().log(() -> "Refresh: Cannot find refreshed object "+id.toStringFull()+", lookup returns "+result);
-            RefreshRun.this.receiveException(new AggregationException("Object not found during reaggregation: "+id.toStringFull()));
-          }
-        }
-        @Override
-        public void receiveException(Exception e) {
+      then(objectStore.lookup(id, false), (content, e) -> {
+        if (e != null) {
           logger.atWarn().log(() -> "Refresh: Exception received while reaggregating "+id.toStringFull()+", e="+e);
-          RefreshRun.this.receiveException(e);
+          stepFailed(e);
+        } else if (content != null) {
+          addMissingObject(id, expiration, content);
+        } else {
+          logger.atWarn().log(() -> "Refresh: Cannot find refreshed object "+id.toStringFull()+", lookup returns null");
+          stepFailed(new AggregationException("Object not found during reaggregation: "+id.toStringFull()));
         }
+        return null;
       });
     }
 
@@ -401,44 +402,36 @@ final class ObjectRefresher {
 
       if (!policy.shouldBeAggregated(content, theSize)) {
         logger.atDebug().log(() -> "Refresh: Missing object should not be aggregated: "+id.toStringFull());
-        receiveResult(Boolean.valueOf(true));
+        stepDone(REFRESHED);
         return;
       }
 
       if (waitingList.exists(versionKey)) {
         logger.atDebug().log(() -> "Refresh: Missing object already in waiting list: "+id.toStringFull());
-        receiveResult(Boolean.valueOf(true));
+        stepDone(REFRESHED);
         return;
       }
 
       logger.debug("ADDING MISSING OBJECT AFTER REFRESH: {}", content.getId());
 
-      Futures.forward(waitingList.store(versionKey, new ObjectDescriptor(content.getId(), theVersion, expiration, expiration, theSize), content), new Continuation<Boolean, Exception>() {
-        @Override
-        public void receiveResult(Boolean received) {
-          if (!(objectStore instanceof PastImpl pastImpl)) {
-            /* Precaching only speeds up later lookups; other Past implementations simply skip it */
-            RefreshRun.this.receiveResult(Boolean.valueOf(true));
-            return;
-          }
-          Futures.forward(pastImpl.cache(content), new Continuation<Boolean, Exception>() {
-            @Override
-            public void receiveResult(Boolean result) {
+      then(waitingList.store(versionKey, new ObjectDescriptor(content.getId(), theVersion, expiration, expiration, theSize), content), (_, e) -> {
+        if (e != null) {
+          logger.atWarn().setCause(e).log(() -> "Refresh: Exception while refreshing aggregate: "+id.toStringFull()+" (e="+e+")");
+          stepDone(failure(new AggregationException("Cannot store reaggregated object in waiting list: "+id.toStringFull())));
+        } else if (!(objectStore instanceof PastImpl pastImpl)) {
+          /* Precaching only speeds up later lookups; other Past implementations simply skip it */
+          stepDone(REFRESHED);
+        } else {
+          then(pastImpl.cache(content), (_, cacheFailure) -> {
+            if (cacheFailure != null)
+              logger.atWarn().setCause(cacheFailure).log(() -> "Refresh: Exception while precaching object: "+id.toStringFull()+" (e="+cacheFailure+")");
+            else
               logger.atDebug().log(() -> "Refresh: Missing object "+id.toStringFull()+" added ok");
-              RefreshRun.this.receiveResult(Boolean.valueOf(true));
-            }
-            @Override
-            public void receiveException(Exception e) {
-              logger.atWarn().setCause(e).log(() -> "Refresh: Exception while precaching object: "+id.toStringFull()+" (e="+e+")");
-              RefreshRun.this.receiveResult(Boolean.valueOf(true));
-            }
+            stepDone(REFRESHED);
+            return null;
           });
         }
-        @Override
-        public void receiveException(Exception e) {
-          logger.atWarn().setCause(e).log(() -> "Refresh: Exception while refreshing aggregate: "+id.toStringFull()+" (e="+e+")");
-          RefreshRun.this.receiveResult(new AggregationException("Cannot store reaggregated object in waiting list: "+id.toStringFull()));
-        }
+        return null;
       });
     }
   }

@@ -238,16 +238,15 @@ public class AggregationImpl implements ExpiringPast, VersioningPast, Aggregatio
       {
         logger.info("Scheduled flush, waiting list: {}", waitingList.getSize());
 
-        flusher.formAggregates(new Continuation<Boolean, Exception>() {
-          @Override
-          public void receiveResult(Boolean result) {
+        Futures.reportUnhandled(flusher.formAggregates().handle((result, failure) -> {
+          if (failure != null) {
+            Throwable cause = Futures.unwrap(failure);
+            logger.warn("Scheduled flush: Failure (e={})", cause, cause);
+          } else {
             logger.debug("Scheduled flush: Success (o={})", result);
           }
-          @Override
-          public void receiveException(Exception e) {
-            logger.warn("Scheduled flush: Failure (e={})", e, e);
-          }
-        });
+          return null;
+        }), environment);
 
         logger.atInfo().log(() -> "Waiting list: "+waitingList.getSize()+" Scan: "+getNumObjectsWaiting()+" Max: "+(config.getMaxObjectsInAggregate() * config.getMaxAggregatesPerRun()));
 
@@ -263,20 +262,20 @@ public class AggregationImpl implements ExpiringPast, VersioningPast, Aggregatio
       }
       case tiExpire :
       {
-        aggregateExpiration.refreshAggregates();
-        tree.reconnectTree();
+        Futures.reportUnhandled(aggregateExpiration.refreshAggregates(), environment);
+        Futures.reportUnhandled(tree.reconnectTree(), environment);
         addTimer(jitterTerm(config.getAggrRefreshInterval()), tiExpire);
         break;
       }
       case tiConsolidate :
       {
-        consolidator.consolidateAggregates();
+        Futures.reportUnhandled(consolidator.consolidateAggregates(), environment);
         addTimer(jitterTerm(config.getConsolidationInterval()), tiConsolidate);
         break;
       }
       case tiMonitor :
       {
-        monitor.refreshMonitored();
+        Futures.reportUnhandled(monitor.refreshMonitored(), environment);
 
         addTimer(config.getMonitorRefreshInterval(), tiMonitor);
         break;
@@ -296,30 +295,42 @@ public class AggregationImpl implements ExpiringPast, VersioningPast, Aggregatio
     }
   }
 
-  public void refresh(Id[] ids, long expiration, Continuation<? super Object[], Exception> command) {
+  /**
+   * Refreshes the objects to expire no earlier than the given time; see {@link #refresh(Id[], long[])}.
+   */
+  public CompletableFuture<List<Outcome<Boolean>>> refresh(Id[] ids, long expiration) {
     long[] expirations = new long[ids.length];
     Arrays.fill(expirations, expiration);
-    refresh(ids, expirations, command);
-  }
-
-  public void refresh(final Id[] ids, final long[] expirations, final Continuation<? super Object[], Exception> command) {
-    refresher.refresh(ids, expirations, command);
+    return refresh(ids, expirations);
   }
 
   @Override
-  public void refresh(final Id[] ids, final long[] versions, final long[] expirations, final Continuation<? super Object[], Exception> command) {
-    refresher.refresh(ids, versions, expirations, command);
+  public CompletableFuture<List<Outcome<Boolean>>> refresh(final Id[] ids, final long[] expirations) {
+    return refresher.refresh(ids, expirations);
   }
 
-  public void setHandle(Id handle, Continuation<? super Boolean, Exception> command) {
-    tree.setHandle(handle, command);
+  @Override
+  public CompletableFuture<List<Outcome<Boolean>>> refresh(final Id[] ids, final long[] versions, final long[] expirations) {
+    return refresher.refresh(ids, versions, expirations);
   }
 
-  public void insert(final PastContent content, final Continuation<? super Boolean[], Exception> command) {
-    insert(content, INFINITY_EXPIRATION, command);
+  /**
+   * Makes the aggregate with the given id the root, and rebuilds the aggregate list from it.
+   *
+   * @return completed with true once the aggregate list is rebuilt; failed with an AggregationException if the
+   *     root aggregate cannot be read
+   */
+  public CompletableFuture<Boolean> setHandle(Id handle) {
+    return tree.setHandle(handle);
   }
 
-  public void insert(final PastContent content, final long lifetime, final Continuation<? super Boolean[], Exception> command) {
+  @Override
+  public CompletableFuture<Boolean[]> insert(final PastContent content) {
+    return insert(content, INFINITY_EXPIRATION);
+  }
+
+  @Override
+  public CompletableFuture<Boolean[]> insert(final PastContent content, final long lifetime) {
 
     long theVersion;
     if (content instanceof ExpiringPastContent gcPastContent) {
@@ -335,92 +346,87 @@ public class AggregationImpl implements ExpiringPast, VersioningPast, Aggregatio
     if (policy.shouldBeAggregated(content, theSize)) {
       logger.info("AGGREGATE INSERT: {} version={} size={} class={}", content.getId(), theVersion, theSize, content.getClass().getName());
 
-      if (objectStore instanceof ExpiringPast gcPast)
-        Futures.forward(gcPast.insert(content, lifetime), command);
-      else
-        Futures.forward(objectStore.insert(content), command);
+      CompletableFuture<Boolean[]> inserted = (objectStore instanceof ExpiringPast gcPast) ? gcPast.insert(content, lifetime) : objectStore.insert(content);
 
-      Futures.forward(waitingList.store(versionKey, new ObjectDescriptor(content.getId(), theVersionF, lifetime, lifetime, theSize), content), new Continuation<Boolean, Exception>() {
-        @Override
-        public void receiveResult(Boolean result) {
-        }
-        @Override
-        public void receiveException(Exception e) {
-          logger.warn("Exception while storing aggregate: {} (e={})", content.getId(), e, e);
-        }
+      var _ = waitingList.store(versionKey, new ObjectDescriptor(content.getId(), theVersionF, lifetime, lifetime, theSize), content).whenComplete((_, failure) -> {
+        if (failure != null)
+          logger.warn("Exception while storing aggregate: {} (e={})", content.getId(), Futures.unwrap(failure), Futures.unwrap(failure));
       });
-    } else {
-      logger.info("INSERT WITHOUT AGGREGATION: {} version={} size={} class={}", content.getId(), theVersionF, theSize, content.getClass().getName());
-
-      Continuation<Boolean[], Exception> continuation = new InsertJoin(command);
-
-      if (objectStore instanceof ExpiringPast gcPast)
-        Futures.forward(gcPast.insert(content, lifetime), continuation);
-      else
-        Futures.forward(objectStore.insert(content), continuation);
-
-      if (aggregateStore instanceof ExpiringPast gcPast)
-        Futures.forward(gcPast.insert(new NonAggregate(content), lifetime), continuation);
-      else
-        Futures.forward(aggregateStore.insert(new NonAggregate(content)), continuation);
+      return inserted;
     }
-  }
 
-  public void lookup(final Id id, boolean cache, final Continuation<? super PastContent, Exception> command) {
-    retriever.lookup(id, cache, command);
-  }
+    logger.info("INSERT WITHOUT AGGREGATION: {} version={} size={} class={}", content.getId(), theVersionF, theSize, content.getClass().getName());
 
-  @Override
-  public void lookup(final Id id, final long version, final Continuation<? super PastContent, Exception> command) {
-    retriever.lookup(id, version, command);
-  }
-
-  public void lookup(Id id, Continuation<? super PastContent, Exception> command) {
-    lookup(id, true, command);
+    CompletableFuture<Boolean[]> insertedAsObject = (objectStore instanceof ExpiringPast gcPast) ? gcPast.insert(content, lifetime) : objectStore.insert(content);
+    CompletableFuture<Boolean[]> insertedAsAggregate = (aggregateStore instanceof ExpiringPast gcPast) ? gcPast.insert(new NonAggregate(content), lifetime) : aggregateStore.insert(new NonAggregate(content));
+    return InsertJoin.join(insertedAsObject, insertedAsAggregate);
   }
 
   @Override
-  public void lookupHandles(final Id id, final long version, final int max, final Continuation<? super PastContentHandle[], Exception> command) {
-    Futures.forward(((VersioningPast)aggregateStore).lookupHandles(id, version, max), command);
+  public CompletableFuture<PastContent> lookup(final Id id, boolean cache) {
+    return retriever.lookup(id, cache);
   }
 
-  public void lookupHandle(final Id id, final NodeHandle handle, final Continuation<? super PastContentHandle, Exception> command) {
-    command.receiveException(new UnsupportedOperationException("LookupHandle() is not supported on Aggregation"));
+  @Override
+  public CompletableFuture<PastContent> lookup(final Id id, final long version) {
+    return retriever.lookup(id, version);
   }
 
-  public void lookupHandles(final Id id, final int max, final Continuation<? super PastContentHandle[], Exception> command) {
-    retriever.lookupHandles(id, max, command);
+  @Override
+  public CompletableFuture<PastContent> lookup(Id id) {
+    return lookup(id, true);
   }
 
-  public void fetch(PastContentHandle handle, Continuation<? super PastContent, Exception> command) {
+  @Override
+  public CompletableFuture<PastContentHandle[]> lookupHandles(final Id id, final long version, final int max) {
+    return ((VersioningPast)aggregateStore).lookupHandles(id, version, max);
+  }
+
+  @Override
+  public CompletableFuture<PastContentHandle> lookupHandle(final Id id, final NodeHandle handle) {
+    return CompletableFuture.failedFuture(new UnsupportedOperationException("LookupHandle() is not supported on Aggregation"));
+  }
+
+  @Override
+  public CompletableFuture<PastContentHandle[]> lookupHandles(final Id id, final int max) {
+    return retriever.lookupHandles(id, max);
+  }
+
+  @Override
+  public CompletableFuture<PastContent> fetch(PastContentHandle handle) {
 
     /* Note that we never give out any handles from the aggregate store, so this must
        be an object store handle */
     if (handle instanceof GlacierContentHandle)
-      Futures.forward(aggregateStore.fetch(handle), command);
-    else
-      Futures.forward(objectStore.fetch(handle), command);
+      return aggregateStore.fetch(handle);
+    return objectStore.fetch(handle);
   }
 
-  public void flush(final Continuation<? super Boolean, Exception> command) {
-    flusher.formAggregates(command);
+  /**
+   * Forms aggregates from the waiting list now.
+   *
+   * @return completed with true once the flush is done; a flush requested while another one runs starts once
+   *     that one completes
+   */
+  public CompletableFuture<Boolean> flush() {
+    return flusher.formAggregates();
   }
 
-  public void reset(Continuation<? super Boolean, Exception> command) {
+  /**
+   * Clears the aggregate list and the waiting list.
+   *
+   * @return completed with true at once; the waiting list is emptied in the background
+   */
+  public CompletableFuture<Boolean> reset() {
     aggregateList.clear();
 
     Iterator<Id> iter = waitingList.scan().getIterator();
     while (iter.hasNext()) {
       VersionKey thisKey = (VersionKey) iter.next();
-      Futures.forward(waitingList.unstore(thisKey), new Continuation<Boolean, Exception>() {
-        @Override
-        public void receiveResult(Boolean result) {}
-        @Override
-        public void receiveException(Exception e) {}
-      });
+      var _ = waitingList.unstore(thisKey);
     }
 
-    command.receiveResult(Boolean.valueOf(true));
+    return CompletableFuture.completedFuture(Boolean.TRUE);
   }
 
   @Override
@@ -481,45 +487,20 @@ public class AggregationImpl implements ExpiringPast, VersioningPast, Aggregatio
     objectStore.setContentHandleDeserializer(deserializer);
   }
 
-  // ----- the future methods of Past and ExpiringPast, on top of the Continuation based ones above -----
+  // ----- the Continuation overloads of VersioningPast, on top of the future methods above -----
 
   @Override
-  public CompletableFuture<Boolean[]> insert(PastContent content) {
-    return Futures.<Boolean[]>call(continuation -> insert(content, continuation));
+  public void lookup(Id id, long version, Continuation<? super PastContent, Exception> command) {
+    Futures.forward(lookup(id, version), command, environment);
   }
 
   @Override
-  public CompletableFuture<Boolean[]> insert(PastContent content, long expiration) {
-    return Futures.<Boolean[]>call(continuation -> insert(content, expiration, continuation));
+  public void lookupHandles(Id id, long version, int max, Continuation<? super PastContentHandle[], Exception> command) {
+    Futures.forward(lookupHandles(id, version, max), command, environment);
   }
 
   @Override
-  public CompletableFuture<List<Outcome<Boolean>>> refresh(Id[] ids, long[] expirations) {
-    return Futures.<Object[]>call(continuation -> refresh(ids, expirations, continuation)).thenApply(RefreshOutcomes::fromArray);
-  }
-
-  @Override
-  public CompletableFuture<PastContent> lookup(Id id) {
-    return Futures.<PastContent>call(continuation -> lookup(id, continuation));
-  }
-
-  @Override
-  public CompletableFuture<PastContent> lookup(Id id, boolean cache) {
-    return Futures.<PastContent>call(continuation -> lookup(id, cache, continuation));
-  }
-
-  @Override
-  public CompletableFuture<PastContentHandle[]> lookupHandles(Id id, int max) {
-    return Futures.<PastContentHandle[]>call(continuation -> lookupHandles(id, max, continuation));
-  }
-
-  @Override
-  public CompletableFuture<PastContentHandle> lookupHandle(Id id, NodeHandle handle) {
-    return Futures.<PastContentHandle>call(continuation -> lookupHandle(id, handle, continuation));
-  }
-
-  @Override
-  public CompletableFuture<PastContent> fetch(PastContentHandle handle) {
-    return Futures.<PastContent>call(continuation -> fetch(handle, continuation));
+  public void refresh(Id[] ids, long[] versions, long[] expirations, Continuation<? super Object[], Exception> command) {
+    Futures.forward(refresh(ids, versions, expirations).thenApply(RefreshOutcomes::toArray), command, environment);
   }
 }

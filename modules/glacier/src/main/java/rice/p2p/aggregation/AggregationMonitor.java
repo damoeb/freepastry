@@ -41,7 +41,6 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 import org.slf4j.Logger;
-import rice.Continuation;
 import rice.Futures;
 import rice.environment.Environment;
 import rice.p2p.commonapi.Id;
@@ -82,18 +81,15 @@ final class AggregationMonitor {
   /**
    * Refreshes the monitored objects; runs on the monitor timer.
    */
-  void refreshMonitored() {
+  CompletableFuture<Void> refreshMonitored() {
     Id[] ids = (Id[]) monitorIDs.toArray(new Id[] {});
     logger.info("Monitor: Refreshing {} objects", ids.length);
-    aggregation.refresh(ids, environment.getTimeSource().currentTimeMillis() + 3 * config.getMonitorRefreshInterval(), new Continuation<Object[], Exception>() {
-      @Override
-      public void receiveResult(Object[] results) {
+    return aggregation.refresh(ids, environment.getTimeSource().currentTimeMillis() + 3 * config.getMonitorRefreshInterval()).handle((results, failure) -> {
+      if (failure != null)
+        logger.debug("Monitor: Refresh failed, exception=", Futures.unwrap(failure));
+      else
         logger.debug("Monitor: Refresh completed, result={}", results);
-      }
-      @Override
-      public void receiveException(Exception e) {
-        logger.debug("Monitor: Refresh failed, exception=", e);
-      }
+      return null;
     });
   }
 
@@ -145,7 +141,7 @@ final class AggregationMonitor {
         final int largeSize = Integer.parseInt(args[4]);
         final long expiration = environment.getTimeSource().currentTimeMillis() + Long.parseLong(args[5]);
 
-        new BurstInsert(numFiles, avgBurstSize, sizeSkew, smallSize, largeSize, expiration).receiveResult(Boolean.valueOf(true));
+        new BurstInsert(numFiles, avgBurstSize, sizeSkew, smallSize, largeSize, expiration).next();
         return "In progress...";
       }
 
@@ -169,12 +165,24 @@ final class AggregationMonitor {
 
     final long now = environment.getTimeSource().currentTimeMillis();
 
-    Continuation<PastContentHandle[], Exception> continuation = new Continuation<PastContentHandle[], Exception>() {
+    /* Looks the monitored objects up one after the other */
+    final class Check {
       int currentLookup = 0;
       boolean lookupInAggrStore = false;
 
-      @Override
-      public void receiveResult(PastContentHandle[] results) {
+      void lookUp(CompletableFuture<PastContentHandle[]> handles) {
+        Futures.reportUnhandled(handles.handle((results, failure) -> {
+          if (failure != null) {
+            logger.warn("Montior: Failed, e=", Futures.unwrap(failure));
+            reply.complete("done");
+          } else {
+            receiveResult(results);
+          }
+          return null;
+        }), environment);
+      }
+
+      void receiveResult(PastContentHandle[] results) {
         logger.debug("Monitor: Retr {} a={} got {}", currentLookup, lookupInAggrStore, results);
         Id currentId = (Id) monitorIDs.get(currentLookup);
         PastContentHandle[] handles = (PastContentHandle[]) results;
@@ -199,7 +207,7 @@ final class AggregationMonitor {
               result.append(" OD " + (objectDescriptor.getCurrentLifetime() - now));
               lookupInAggrStore = true;
               skipToNext = false;
-              Futures.forward(aggregateStore.lookupHandles(aggregate.getKey(), 1), this);
+              lookUp(aggregateStore.lookupHandles(aggregate.getKey(), 1));
             } else {
               result.append(" OD ??\n");
             }
@@ -215,21 +223,16 @@ final class AggregationMonitor {
           currentLookup++;
           if (currentLookup < monitorIDs.size()) {
             logger.debug("Monitor: Continuing with element {}", currentLookup);
-            Futures.forward(objectStore.lookupHandles((Id) monitorIDs.get(currentLookup), 1), this);
+            lookUp(objectStore.lookupHandles((Id) monitorIDs.get(currentLookup), 1));
           } else {
             logger.debug("Monitor: Done");
             reply.complete("done");
           }
         }
       }
-      @Override
-      public void receiveException(Exception e) {
-        logger.warn("Montior: Failed, e=", e);
-        reply.complete("done");
-      }
-    };
+    }
 
-    Futures.forward(objectStore.lookupHandles((Id) monitorIDs.get(0), 1), continuation);
+    new Check().lookUp(objectStore.lookupHandles((Id) monitorIDs.get(0), 1));
     String outcome = AggregationDebugCommands.await(reply, environment);
     // the StringBuffer is synchronized, and complete() happens-after the last append
     return outcome.equals("done") ? result.toString() : result.toString() + outcome;
@@ -238,7 +241,7 @@ final class AggregationMonitor {
   /**
    * Inserts the "monitor add" objects in bursts of random size, flushing after each burst.
    */
-  private final class BurstInsert implements Continuation<Object, Exception> {
+  private final class BurstInsert {
     private final int numFiles;
     private final int avgBurstSize;
     private final double sizeSkew;
@@ -257,36 +260,28 @@ final class AggregationMonitor {
       this.remainingTotal = numFiles;
     }
 
-    @Override
-    public void receiveResult(Object result) {
+    void next() {
       if (remainingTotal > 0) {
         final int burstSize = Math.min((int)((avgBurstSize*0.3) + environment.getRandomSource().nextInt((int)(1.4*avgBurstSize))), remainingTotal);
         remainingTotal -= burstSize;
         logger.debug("Inserting burst of size {}, remaining objects: {}", burstSize, remainingTotal);
-        new Burst(burstSize).receiveResult(Boolean.valueOf(true));
+        new Burst(burstSize).next();
       } else {
         logger.info("Monitor add completed, {} objects created successfully", numFiles);
       }
     }
 
-    @Override
-    public void receiveException(Exception e) {
-      logger.warn("Monitor.add aggregate insertion failed: ", e);
-      receiveResult(e);
-    }
-
     /**
      * Inserts one burst of objects one after the other, then flushes and continues with the next burst.
      */
-    private final class Burst implements Continuation<Object, Exception> {
+    private final class Burst {
       private long remainingHere;
 
       Burst(int burstSize) {
         this.remainingHere = burstSize;
       }
 
-      @Override
-      public void receiveResult(Object result) {
+      void next() {
         if (remainingHere > 0) {
           logger.debug("Continuing burst insert, {} remaining", remainingHere);
           int thisAvgSize = ((0.001*environment.getRandomSource().nextInt(1000)) < sizeSkew) ? smallSize : largeSize;
@@ -294,17 +289,21 @@ final class AggregationMonitor {
           Id randomID = factory.buildRandomId(environment.getRandomSource());
           remainingHere --;
           monitorIDs.add(randomID);
-          aggregation.insert(new DebugContent(randomID, false, 0, new byte[thisSize]), expiration, this);
+          Futures.reportUnhandled(aggregation.insert(new DebugContent(randomID, false, 0, new byte[thisSize]), expiration).handle((_, failure) -> {
+            if (failure != null)
+              logger.warn("Monitor.add component insertion failed: ", Futures.unwrap(failure));
+            next();
+            return null;
+          }), environment);
         } else {
           logger.debug("Burst insertion complete, flushing...");
-          aggregation.flush(BurstInsert.this);
+          Futures.reportUnhandled(aggregation.flush().handle((_, failure) -> {
+            if (failure != null)
+              logger.warn("Monitor.add aggregate insertion failed: ", Futures.unwrap(failure));
+            BurstInsert.this.next();
+            return null;
+          }), environment);
         }
-      }
-
-      @Override
-      public void receiveException(Exception e) {
-        logger.warn("Monitor.add component insertion failed: ", e);
-        receiveResult(e);
       }
     }
   }

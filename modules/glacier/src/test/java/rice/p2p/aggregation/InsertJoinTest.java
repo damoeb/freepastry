@@ -1,72 +1,66 @@
 package rice.p2p.aggregation;
 
-import java.util.ArrayList;
-import java.util.List;
+import java.util.concurrent.CompletableFuture;
 
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
-import rice.Continuation;
+import rice.Futures;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
 
 class InsertJoinTest {
 
-  private final List<Object> reported = new ArrayList<>();
-  private final InsertJoin testObj = new InsertJoin(new Continuation<Boolean[], Exception>() {
-    @Override
-    public void receiveResult(Boolean[] results) {
-      reported.add(results);
-    }
+  private final CompletableFuture<Boolean[]> first = new CompletableFuture<>();
+  private final CompletableFuture<Boolean[]> second = new CompletableFuture<>();
+  private final CompletableFuture<Boolean[]> testObj = InsertJoin.join(first, second);
 
-    @Override
-    public void receiveException(Exception e) {
-      reported.add(e);
-    }
-  });
+  private Throwable failureOf(CompletableFuture<?> future) {
+    return Futures.unwrap(future.handle((_, failure) -> failure).getNow(null));
+  }
 
   @Test
-  @DisplayName("reports success once, after both inserts succeeded")
+  @DisplayName("succeeds once, after both inserts succeeded")
   void reportsSuccessAfterBoth() {
-    testObj.receiveResult(new Boolean[] {true});
-    assertTrue(reported.isEmpty());
+    first.complete(new Boolean[] {true});
+    assertFalse(testObj.isDone());
 
-    testObj.receiveResult(new Boolean[] {true});
+    second.complete(new Boolean[] {true});
 
-    assertEquals(1, reported.size());
-    assertTrue(reported.get(0) instanceof Boolean[]);
+    assertArrayEquals(new Boolean[] {true}, testObj.getNow(null));
   }
 
   @Test
-  @DisplayName("reports a failure once, even if both inserts fail")
+  @DisplayName("fails with the first failure, even if both inserts fail")
   void reportsTheFirstFailureOnly() {
-    Exception first = new Exception("first");
+    Exception failure = new Exception("first");
 
-    testObj.receiveException(first);
-    testObj.receiveException(new Exception("second"));
+    first.completeExceptionally(failure);
+    second.completeExceptionally(new Exception("second"));
 
-    assertEquals(List.of(first), reported);
+    assertSame(failure, failureOf(testObj));
   }
 
   @Test
-  @DisplayName("reports only the failure if one insert succeeded and the other failed")
+  @DisplayName("fails if one insert succeeded and the other failed")
   void reportsFailureAfterSuccess() {
     Exception failure = new Exception("failed");
 
-    testObj.receiveResult(new Boolean[] {true});
-    testObj.receiveException(failure);
+    first.complete(new Boolean[] {true});
+    second.completeExceptionally(failure);
 
-    assertEquals(List.of(failure), reported);
+    assertSame(failure, failureOf(testObj));
   }
 
   @Test
-  @DisplayName("does not report success if one insert failed before the other succeeded")
+  @DisplayName("does not succeed if one insert failed before the other succeeded")
   void reportsNoSuccessAfterFailure() {
     Exception failure = new Exception("failed");
 
-    testObj.receiveException(failure);
-    testObj.receiveResult(new Boolean[] {true});
+    first.completeExceptionally(failure);
+    second.complete(new Boolean[] {true});
 
-    assertEquals(List.of(failure), reported);
+    assertSame(failure, failureOf(testObj));
   }
 }

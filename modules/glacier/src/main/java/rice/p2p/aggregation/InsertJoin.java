@@ -1,42 +1,44 @@
 package rice.p2p.aggregation;
 
-import rice.Continuation;
+import java.util.concurrent.CompletableFuture;
+
+import rice.Futures;
 
 /**
- * Joins the two inserts of a non-aggregated object (object store and aggregate store): reports success once both
- * succeeded, and reports failure once, for the first failure.
+ * Joins the two inserts of a non-aggregated object (object store and aggregate store): succeeds once both
+ * succeeded, and fails with the first failure.
  */
-final class InsertJoin implements Continuation<Boolean[], Exception> {
+final class InsertJoin {
   private static final int EXPECTED_RESULTS = 2;
 
-  private final Continuation<? super Boolean[], Exception> command;
+  private final CompletableFuture<Boolean[]> joined = new CompletableFuture<Boolean[]>();
   private int succeeded = 0;
-  private boolean reported = false;
 
-  InsertJoin(Continuation<? super Boolean[], Exception> command) {
-    this.command = command;
+  private InsertJoin() {
   }
 
-  @Override
-  public void receiveResult(Boolean[] results) {
-    boolean complete;
+  /**
+   * @return completed with {@code {true}} on the thread that completes the second insert, if both succeed; else
+   *     failed with the failure of the insert that fails first
+   */
+  static CompletableFuture<Boolean[]> join(CompletableFuture<Boolean[]> first, CompletableFuture<Boolean[]> second) {
+    InsertJoin join = new InsertJoin();
+    var _ = first.whenComplete(join::receive);
+    var _ = second.whenComplete(join::receive);
+    return join.joined;
+  }
+
+  private void receive(Boolean[] results, Throwable failure) {
+    if (failure != null) {
+      joined.completeExceptionally(Futures.unwrap(failure));
+      return;
+    }
+    boolean isComplete;
     synchronized (this) {
       succeeded++;
-      complete = (succeeded == EXPECTED_RESULTS) && !reported;
-      reported |= complete;
+      isComplete = (succeeded == EXPECTED_RESULTS);
     }
-    if (complete)
-      command.receiveResult(new Boolean[] {Boolean.TRUE});
-  }
-
-  @Override
-  public void receiveException(Exception e) {
-    boolean first;
-    synchronized (this) {
-      first = !reported;
-      reported = true;
-    }
-    if (first)
-      command.receiveException(e);
+    if (isComplete)
+      joined.complete(new Boolean[] {Boolean.TRUE});
   }
 }

@@ -43,15 +43,12 @@ import java.util.TreeSet;
 import java.util.concurrent.CompletableFuture;
 
 import org.slf4j.Logger;
-import rice.Continuation;
 import rice.Futures;
 import rice.environment.Environment;
 import rice.p2p.commonapi.Id;
 import rice.p2p.commonapi.IdFactory;
 import rice.p2p.glacier.v2.DebugContent;
 import rice.p2p.past.Past;
-import rice.p2p.past.PastContent;
-import rice.p2p.past.PastContentHandle;
 import rice.p2p.util.DebugCommandHandler;
 import rice.persistence.CachedStorage;
 
@@ -100,19 +97,10 @@ final class AggregationDebugCommands {
   }
 
   /**
-   * @return a Continuation that completes {@code ret} with "result(...)" or "exception(...)"
+   * @return the reply: "result(...)" or "exception(...)", once {@code operation} completes
    */
-  private static <R> Continuation<R, Exception> reportTo(final CompletableFuture<String> reply) {
-    return new Continuation<R, Exception>() {
-      @Override
-      public void receiveResult(R result) {
-        reply.complete("result("+result+")");
-      }
-      @Override
-      public void receiveException(Exception e) {
-        reply.complete("exception("+e+")");
-      }
-    };
+  private static CompletableFuture<String> reportOf(CompletableFuture<?> operation) {
+    return operation.handle((result, failure) -> (failure == null) ? "result("+result+")" : "exception("+Futures.unwrap(failure)+")");
   }
 
   String handleDebugCommand(String command) {
@@ -150,18 +138,7 @@ final class AggregationDebugCommands {
       for (int i=0; i<numObjects; i++) {
         Id randomID = factory.buildRandomId(environment.getRandomSource());
         result = result + randomID.toStringFull() + "\n";
-        aggregation.insert(
-          new DebugContent(randomID, false, 0, new byte[] {}),
-          environment.getTimeSource().currentTimeMillis() + 120*AggregationConfig.SECONDS,
-          new Continuation<Boolean[], Exception>() {
-            @Override
-            public void receiveResult(Boolean[] results) {
-            }
-            @Override
-            public void receiveException(Exception e) {
-            }
-          }
-        );
+        var _ = aggregation.insert(new DebugContent(randomID, false, 0, new byte[] {}), environment.getTimeSource().currentTimeMillis() + 120*AggregationConfig.SECONDS);
       }
 
       return result + numObjects + " object(s) created\n";
@@ -181,15 +158,11 @@ final class AggregationDebugCommands {
     }
 
     if ((instanceFreeCommand.length() >= 5) && instanceFreeCommand.substring(0, 5).equals("reset")) {
-      final CompletableFuture<String> reply = new CompletableFuture<String>();
-      aggregation.reset(AggregationDebugCommands.<Boolean>reportTo(reply));
-      return awaitDebugResult(reply);
+      return awaitDebugResult(reportOf(aggregation.reset()));
     }
 
     if (instanceFreeCommand.startsWith("flush")) {
-      final CompletableFuture<String> reply = new CompletableFuture<String>();
-      aggregation.flush(AggregationDebugCommands.<Boolean>reportTo(reply));
-      return awaitDebugResult(reply);
+      return awaitDebugResult(reportOf(aggregation.flush()));
     }
 
     if (instanceFreeCommand.startsWith("get root")) {
@@ -197,18 +170,13 @@ final class AggregationDebugCommands {
     }
 
     if (instanceFreeCommand.startsWith("set root")) {
-      final CompletableFuture<String> reply = new CompletableFuture<String>();
-      aggregation.setHandle(factory.buildIdFromString(instanceFreeCommand.substring(9)), AggregationDebugCommands.<Boolean>reportTo(reply));
-      return awaitDebugResult(reply);
+      return awaitDebugResult(reportOf(aggregation.setHandle(factory.buildIdFromString(instanceFreeCommand.substring(9)))));
     }
 
     if (instanceFreeCommand.startsWith("lookup")) {
       Id id = factory.buildIdFromString(instanceFreeCommand.substring(7));
 
-      final CompletableFuture<String> reply = new CompletableFuture<String>();
-      aggregation.lookup(id, false, AggregationDebugCommands.<PastContent>reportTo(reply));
-
-      return "lookup("+id+")="+awaitDebugResult(reply);
+      return "lookup("+id+")="+awaitDebugResult(reportOf(aggregation.lookup(id, false)));
     }
 
     if (instanceFreeCommand.startsWith("handles")) {
@@ -227,10 +195,7 @@ final class AggregationDebugCommands {
       Id id = factory.buildIdFromString(keyArg);
       long expiration = environment.getTimeSource().currentTimeMillis() + Long.parseLong(expirationArg);
 
-      final CompletableFuture<String> reply = new CompletableFuture<String>();
-      aggregation.refresh(new Id[] { id }, expiration, AggregationDebugCommands.<Object[]>reportTo(reply));
-
-      return "refresh("+id+", "+expiration+")="+awaitDebugResult(reply);
+      return "refresh("+id+", "+expiration+")="+awaitDebugResult(reportOf(aggregation.refresh(new Id[] { id }, expiration)));
     }
 
     String monitorResult = monitor.handleDebugCommand(instanceFreeCommand);
@@ -261,10 +226,7 @@ final class AggregationDebugCommands {
       Id key = factory.buildIdFromString(versionKeyParts[0]);
       long version = Long.parseLong(versionKeyParts[1]);
 
-      final CompletableFuture<String> reply = new CompletableFuture<String>();
-      Futures.forward(aggregation.lookup(key, version), AggregationDebugCommands.<PastContent>reportTo(reply));
-
-      return "vlookup("+key+"v"+version+")="+awaitDebugResult(reply);
+      return "vlookup("+key+"v"+version+")="+awaitDebugResult(reportOf(aggregation.lookup(key, version)));
     }
 
     return null;
@@ -312,22 +274,15 @@ final class AggregationDebugCommands {
     Id id = factory.buildIdFromString(args.substring(args.indexOf(' ') + 1));
     int max = Integer.parseInt(args.substring(0, args.indexOf(' ')));
 
-    final CompletableFuture<String> reply = new CompletableFuture<String>();
-    aggregation.lookupHandles(id, max, new Continuation<PastContentHandle[], Exception>() {
-      @Override
-      public void receiveResult(PastContentHandle[] results) {
-        if (results != null) {
-          PastContentHandle[] handles = (PastContentHandle[]) results;
-          String text = "";
-          for (int i=0; i<handles.length; i++)
-            text = text + "#"+i+" "+handles[i]+"\n";
-          reply.complete(text + handles.length + " handle(s) returned\n");
-        } else reply.complete("result("+Arrays.toString(results)+") -- no handles returned!");
-      }
-      @Override
-      public void receiveException(Exception e) {
-        reply.complete("exception("+e+")");
-      }
+    final CompletableFuture<String> reply = aggregation.lookupHandles(id, max).handle((handles, failure) -> {
+      if (failure != null)
+        return "exception("+Futures.unwrap(failure)+")";
+      if (handles == null)
+        return "result("+Arrays.toString(handles)+") -- no handles returned!";
+      String text = "";
+      for (int i=0; i<handles.length; i++)
+        text = text + "#"+i+" "+handles[i]+"\n";
+      return text + handles.length + " handle(s) returned\n";
     });
 
     return "Handles("+max+","+id+"):\n"+awaitDebugResult(reply);
@@ -357,10 +312,7 @@ final class AggregationDebugCommands {
       for (int i=0; i<allIds.length; i++)
         result = result + "#" + i + " " + allIds[i].toStringFull() + "\n";
 
-      final CompletableFuture<String> reply = new CompletableFuture<String>();
-      aggregation.refresh(allIds, expiration, AggregationDebugCommands.<Object[]>reportTo(reply));
-
-      result = result + awaitDebugResult(reply);
+      result = result + awaitDebugResult(reportOf(aggregation.refresh(allIds, expiration)));
     } else result = "Aggregate list is empty; nothing to refresh!";
 
     return result;

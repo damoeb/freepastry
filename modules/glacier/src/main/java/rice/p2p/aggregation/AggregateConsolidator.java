@@ -39,15 +39,14 @@ package rice.p2p.aggregation;
 import java.util.ArrayList;
 import java.util.Enumeration;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 
 import org.slf4j.Logger;
-import rice.Continuation;
 import rice.Futures;
 import rice.environment.random.RandomSource;
 import rice.environment.time.TimeSource;
 import rice.p2p.commonapi.Id;
 import rice.p2p.past.Past;
-import rice.p2p.past.PastContent;
 import rice.p2p.past.gc.ExpiringPastContent;
 
 /**
@@ -75,7 +74,10 @@ final class AggregateConsolidator {
     this.logger = logger;
   }
 
-  void consolidateAggregates() {
+  /**
+   * @return completed once the consolidation is done or given up (which is logged)
+   */
+  CompletableFuture<Void> consolidateAggregates() {
     final long now = timeSource.currentTimeMillis();
 
     logger.info("Looking for aggregates to consolidate");
@@ -83,7 +85,7 @@ final class AggregateConsolidator {
     List<AggregateDescriptor> candidateList = findCandidates(now);
     if (candidateList.isEmpty()) {
       logger.info("No candidates for consolidation");
-      return;
+      return CompletableFuture.completedFuture(null);
     }
 
     logger.debug("{} candidate(s) for consolidation", candidateList.size());
@@ -112,12 +114,12 @@ final class AggregateConsolidator {
 
     if (componentList.isEmpty() || (objectsSoFar < config.getConsolidationMinObjectsInAggregate())) {
       logger.info("Not enough objects ({} found, {} required), postponing...", objectsSoFar, config.getConsolidationMinObjectsInAggregate());
-      return;
+      return CompletableFuture.completedFuture(null);
     }
 
     logger.debug("Consolidation: Decided to consolidate {} objects from {} aggregates ({} bytes)", objectsSoFar, componentList.size(), bytesSoFar);
 
-    new Consolidation(componentList.toArray(new AggregateDescriptor[] {}), objectsSoFar, now).start();
+    return new Consolidation(componentList.toArray(new AggregateDescriptor[] {}), objectsSoFar, now).fetchFrom(0);
   }
 
   /**
@@ -160,12 +162,11 @@ final class AggregateConsolidator {
    * One consolidation run: fetches the chosen aggregates one after the other, then stores their live objects
    * as a new aggregate.
    */
-  private final class Consolidation implements Continuation<PastContent, Exception> {
+  private final class Consolidation {
     private final AggregateDescriptor[] aggregates;
     private final Aggregate[] aggr;
     private final int objectsTotal;
     private final long now;
-    private int currentLookup = 0;
 
     Consolidation(AggregateDescriptor[] aggregates, int objectsTotal, long now) {
       this.aggregates = aggregates;
@@ -174,32 +175,32 @@ final class AggregateConsolidator {
       this.now = now;
     }
 
-    void start() {
-      final Id firstKey = aggregates[0].getKey();
-      logger.atDebug().log(() -> "Consolidation: Fetching aggregate #0: "+firstKey.toStringFull());
-      Futures.forward(aggregateStore.lookup(firstKey), this);
-    }
-
-    @Override
-    public void receiveResult(PastContent result) {
-      if (result instanceof Aggregate aggregate) {
-        aggr[currentLookup] = aggregate;
-        currentLookup ++;
-        if (currentLookup >= aggregates.length) {
-          storeConsolidated();
-        } else {
-          logger.atDebug().log(() -> "Consolidation: Fetching aggregate #"+currentLookup+": "+aggregates[currentLookup].getKey().toStringFull());
-          Futures.forward(aggregateStore.lookup(aggregates[currentLookup].getKey()), this);
+    /**
+     * Fetches the aggregates from {@code currentLookup} on one after the other, then stores the consolidated
+     * one; gives up on the first that cannot be fetched.
+     */
+    CompletableFuture<Void> fetchFrom(final int currentLookup) {
+      logger.atDebug().log(() -> "Consolidation: Fetching aggregate #"+currentLookup+": "+aggregates[currentLookup].getKey().toStringFull());
+      return aggregateStore.lookup(aggregates[currentLookup].getKey()).handle((result, failure) -> {
+        if (failure != null) {
+          Throwable e = Futures.unwrap(failure);
+          logger.atWarn().setCause(e).log(() -> "Exception during consolidation lookup "+aggregates[currentLookup].getKey().toStringFull()+": "+e+" -- aborting");
+          return false;
         }
-      }
+        if (!(result instanceof Aggregate aggregate))
+          return false;
+        aggr[currentLookup] = aggregate;
+        return true;
+      }).thenCompose(isFetched -> {
+        if (!isFetched)
+          return CompletableFuture.completedFuture(null);
+        if (currentLookup + 1 >= aggregates.length)
+          return storeConsolidated();
+        return fetchFrom(currentLookup + 1);
+      });
     }
 
-    @Override
-    public void receiveException(Exception e) {
-      logger.atWarn().setCause(e).log(() -> "Exception during consolidation lookup "+aggregates[currentLookup].getKey().toStringFull()+": "+e+" -- aborting");
-    }
-
-    private void storeConsolidated() {
+    private CompletableFuture<Void> storeConsolidated() {
       ExpiringPastContent[] components = new ExpiringPastContent[objectsTotal];
       ObjectDescriptor[] desc = new ObjectDescriptor[objectsTotal];
       int componentIndex = 0;
@@ -229,22 +230,21 @@ final class AggregateConsolidator {
       Id[] pointers = aggregateList.getSomePointers(config.getNominalReferenceCount(), config.getMaxPointersPerAggregate(), obsoleteAggregates);
       final long aggrExpirationF = AggregateStorer.chooseAggregateLifetime(desc);
 
-      storer.storeAggregate(aggregateFactory.buildAggregate(components, pointers), aggrExpirationF, desc, pointers, new Continuation<Boolean, Exception>() {
-        @Override
-        public void receiveResult(Boolean result) {
-          logger.info("Consolidated Aggregate stored OK, removing old descriptors...");
-          for (AggregateDescriptor aggregateDescriptor : aggregates) {
-            if (logger.isDebugEnabled()) logger.debug("Removing "+aggregateDescriptor.getKey().toStringFull()+" ...");
-            aggregateList.removeAggregateDescriptor(aggregateDescriptor);
-          }
-
-          aggregateList.writeToDisk();
-          logger.info("Consolidation completed, {} objects from {} aggregates consolidated", objectsTotal, aggr.length);
-        }
-        @Override
-        public void receiveException(Exception e) {
+      return storer.storeAggregate(aggregateFactory.buildAggregate(components, pointers), aggrExpirationF, desc, pointers).handle((_, failure) -> {
+        if (failure != null) {
+          Throwable e = Futures.unwrap(failure);
           logger.warn("Exception during consolidation store: e={} -- aborting", e, e);
+          return null;
         }
+        logger.info("Consolidated Aggregate stored OK, removing old descriptors...");
+        for (AggregateDescriptor aggregateDescriptor : aggregates) {
+          if (logger.isDebugEnabled()) logger.debug("Removing "+aggregateDescriptor.getKey().toStringFull()+" ...");
+          aggregateList.removeAggregateDescriptor(aggregateDescriptor);
+        }
+
+        aggregateList.writeToDisk();
+        logger.info("Consolidation completed, {} objects from {} aggregates consolidated", objectsTotal, aggr.length);
+        return null;
       });
     }
   }

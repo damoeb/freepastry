@@ -36,11 +36,12 @@ advised of the possibility of such damage.
 *******************************************************************************/
 package rice.p2p.aggregation;
 
-import java.util.Arrays;
 import java.io.IOException;
+import java.util.Arrays;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 
 import org.slf4j.Logger;
-import rice.Continuation;
 import rice.Futures;
 import rice.environment.time.TimeSource;
 import rice.p2p.commonapi.Endpoint;
@@ -101,53 +102,40 @@ final class AggregateStorer {
     return 0;
   }
 
-  void storeAggregate(final Aggregate aggregate, final long expiration, final ObjectDescriptor[] desc, final Id[] pointers, final Continuation<? super Boolean, Exception> command) {
+  /**
+   * @return completed with true once the aggregate is stored and recorded as the new root; failed if it cannot
+   *     be stored
+   */
+  CompletableFuture<Boolean> storeAggregate(final Aggregate aggregate, final long expiration, final ObjectDescriptor[] desc, final Id[] pointers) {
     logger.debug("storeAggregate() schedules content hash computation...");
-    Futures.forward(endpoint.process(() -> {
+    return endpoint.<Id>process(() -> {
       logger.debug("storeAggregate() starts working on content hash...");
       return factory.buildId(aggregate.getContentHash());
-    }), new Continuation<Id, Exception>() {
-      @Override
-      public void receiveResult(Id result) {
-        if (result != null) {
-          aggregate.setId((Id) result);
-          insertAggregate(aggregate, expiration, desc, pointers, command);
-        } else {
-          logger.warn("storeAggregate() cannot determine content hash, received {}", result);
-          command.receiveException(new AggregationException("storeAggregate() cannot determine content hash"));
-        }
+    }).handle((contentHash, failure) -> {
+      if (failure != null) {
+        Throwable cause = Futures.unwrap(failure);
+        logger.warn("storeAggregate() cannot determine content hash, exception ", cause);
+        throw new CompletionException(cause);
       }
-      @Override
-      public void receiveException(Exception e) {
-        logger.warn("storeAggregate() cannot determine content hash, exception ", e);
-        command.receiveException(e);
+      if (contentHash == null) {
+        logger.warn("storeAggregate() cannot determine content hash, received {}", contentHash);
+        throw new CompletionException(new AggregationException("storeAggregate() cannot determine content hash"));
       }
-    }, endpoint.getEnvironment());
+      aggregate.setId(contentHash);
+      return contentHash;
+    }).thenCompose(_ -> insertAggregate(aggregate, expiration, desc, pointers));
   }
 
-  private void insertAggregate(final Aggregate aggregate, final long expiration, final ObjectDescriptor[] desc, final Id[] pointers, final Continuation<? super Boolean, Exception> command) {
+  private CompletableFuture<Boolean> insertAggregate(final Aggregate aggregate, final long expiration, final ObjectDescriptor[] desc, final Id[] pointers) {
     logger.atInfo().log(() -> "Storing aggregate, CH="+aggregate.getId()+", expiration="+expiration+" (rel "+(expiration-timeSource.currentTimeMillis())+") with "+desc.length+" objects:");
     for (int j=0; j<desc.length; j++)
       logger.info("#{}: {}", j, desc[j]);
 
-    Continuation<Boolean[], Exception> continuation = new Continuation<Boolean[], Exception>() {
-      @Override
-      public void receiveResult(Boolean[] results) {
-        commitAggregate(aggregate, expiration, desc, pointers, results, command);
-      }
-      @Override
-      public void receiveException(Exception e) {
-        command.receiveException(e);
-      }
-    };
-
-    if (aggregateStore instanceof ExpiringPast gcPast)
-      Futures.forward(gcPast.insert(aggregate, expiration), continuation);
-    else
-      Futures.forward(aggregateStore.insert(aggregate), continuation);
+    CompletableFuture<Boolean[]> inserted = (aggregateStore instanceof ExpiringPast gcPast) ? gcPast.insert(aggregate, expiration) : aggregateStore.insert(aggregate);
+    return inserted.thenApply(results -> commitAggregate(aggregate, expiration, desc, pointers, results));
   }
 
-  private void commitAggregate(Aggregate storedAggregate, long expiration, ObjectDescriptor[] desc, Id[] pointers, Boolean[] results, Continuation<? super Boolean, Exception> command) {
+  private Boolean commitAggregate(Aggregate storedAggregate, long expiration, ObjectDescriptor[] desc, Id[] pointers, Boolean[] results) {
     AggregateDescriptor aggregate = new AggregateDescriptor(
       storedAggregate.getId(),
       expiration,
@@ -160,10 +148,9 @@ final class AggregateStorer {
       aggregateList.setRoot(storedAggregate.getId());
       aggregateList.writeToDisk();
       logger.debug("Aggregate inserted successfully");
-      command.receiveResult(Boolean.valueOf(true));
-    } else {
-      logger.warn("Unexpected result in aggregate insert (commit): {}", Arrays.toString(results));
-      command.receiveException(new AggregationException("Unexpected result (commit): "+Arrays.toString(results)));
+      return Boolean.TRUE;
     }
+    logger.warn("Unexpected result in aggregate insert (commit): {}", Arrays.toString(results));
+    throw new CompletionException(new AggregationException("Unexpected result (commit): "+Arrays.toString(results)));
   }
 }

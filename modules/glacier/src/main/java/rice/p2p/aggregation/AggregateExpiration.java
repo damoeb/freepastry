@@ -39,15 +39,15 @@ package rice.p2p.aggregation;
 import java.util.ArrayList;
 import java.util.Enumeration;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 
 import org.slf4j.Logger;
-import rice.Continuation;
 import rice.Futures;
+import rice.Outcome;
 import rice.environment.time.TimeSource;
 import rice.p2p.commonapi.Id;
 import rice.p2p.past.Past;
 import rice.p2p.past.gc.ExpiringPast;
-import rice.p2p.past.gc.RefreshOutcomes;
 
 /**
  * The lifetimes of the aggregates: renews aggregates that are about to expire but still hold live objects,
@@ -98,8 +98,10 @@ final class AggregateExpiration {
 
   /**
    * Renews the aggregates that expire within the renew threshold and removes the expired ones.
+   *
+   * @return completed once the renewed lifetimes are recorded; a failed renewal is logged
    */
-  void refreshAggregates() {
+  CompletableFuture<Void> refreshAggregates() {
     Enumeration<AggregateDescriptor> enumeration = aggregateList.elements();
     long now = timeSource.currentTimeMillis();
     List<AggregateDescriptor> removeList = new ArrayList<AggregateDescriptor>();
@@ -148,7 +150,7 @@ final class AggregateExpiration {
     if (!refreshAggregateList.isEmpty()) {
       logger.info("Refreshing {} aggregate(s)", refreshAggregateList.size());
       if (aggregateStore instanceof ExpiringPast gcPast) {
-        renewInAggregateStore(gcPast, refreshAggregateList, refreshLifetimeList);
+        return renewInAggregateStore(gcPast, refreshAggregateList, refreshLifetimeList);
       } else {
         logger.debug("Aggregate store does not support GC; refreshing directly");
         for (int i=0; i<refreshAggregateList.size(); i++) {
@@ -158,9 +160,10 @@ final class AggregateExpiration {
         }
       }
     }
+    return CompletableFuture.completedFuture(null);
   }
 
-  private void renewInAggregateStore(ExpiringPast store, final List<AggregateDescriptor> refreshAggregateList, final List<Long> refreshLifetimeList) {
+  private CompletableFuture<Void> renewInAggregateStore(ExpiringPast store, final List<AggregateDescriptor> refreshAggregateList, final List<Long> refreshLifetimeList) {
     Id[] ids = new Id[refreshAggregateList.size()];
     long[] lifetimes = new long[refreshAggregateList.size()];
     for (int i=0; i<refreshAggregateList.size(); i++) {
@@ -168,34 +171,33 @@ final class AggregateExpiration {
       lifetimes[i] = refreshLifetimeList.get(i).longValue();
     }
 
-    Futures.forward(store.refresh(ids, lifetimes).thenApply(RefreshOutcomes::toArray), new Continuation<Object[], Exception>() {
-      @Override
-      public void receiveResult(Object[] rawResults) {
-        Object[] results = (Object[]) rawResults;
-        logger.debug("Received refresh results for {} aggregates", results.length);
-        int numOk = 0;
+    return store.refresh(ids, lifetimes).handle((results, failure) -> {
+      if (failure != null) {
+        Throwable cause = Futures.unwrap(failure);
+        logger.warn("Interface contract broken; exception {} returned directly", cause, cause);
+        return null;
+      }
+      logger.debug("Received refresh results for {} aggregates", results.size());
+      int numOk = 0;
 
-        for (int i=0; i<results.length; i++) {
-          if (results[i] instanceof Boolean) {
-            AggregateDescriptor aggregate = refreshAggregateList.get(i);
+      for (int i=0; i<results.size(); i++) {
+        AggregateDescriptor aggregate = refreshAggregateList.get(i);
+        switch (results.get(i)) {
+          case Outcome.Success<Boolean> _ -> {
             long newLifetime = refreshLifetimeList.get(i).longValue();
             if (logger.isDebugEnabled()) logger.debug("Aggregate #"+i+" ("+aggregate.getKey().toStringFull()+"): OK, new lifetime is "+newLifetime);
             aggregateList.refreshAggregate(aggregate, newLifetime);
             numOk ++;
-          } else {
-            AggregateDescriptor aggregate = refreshAggregateList.get(i);
-            Exception e = (Exception) results[i];
-            if (logger.isWarnEnabled()) logger.warn("Aggregate #"+i+" ("+aggregate.getKey().toStringFull()+"): Refresh failed, e=", e);
+          }
+          case Outcome.Failure<Boolean> refreshFailure -> {
+            if (logger.isWarnEnabled()) logger.warn("Aggregate #"+i+" ("+aggregate.getKey().toStringFull()+"): Refresh failed, e=", refreshFailure.cause());
           }
         }
+      }
 
-        aggregateList.writeToDisk();
-        logger.info("Refresh complete, {}/{} aggregates refreshed OK", numOk, results.length);
-      }
-      @Override
-      public void receiveException(Exception e) {
-        logger.warn("Interface contract broken; exception {} returned directly", e, e);
-      }
+      aggregateList.writeToDisk();
+      logger.info("Refresh complete, {}/{} aggregates refreshed OK", numOk, results.size());
+      return null;
     });
   }
 }

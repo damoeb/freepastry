@@ -12,7 +12,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.slf4j.LoggerFactory;
-import rice.Continuation;
 import rice.environment.Environment;
 import rice.p2p.commonapi.Id;
 import rice.p2p.past.Past;
@@ -76,20 +75,11 @@ class AggregateTreeTest {
       synchronousStore(Map.of(root, aggregate(root, left, right), left, aggregate(left), right, aggregate(right))),
       null, aggregateList, null, null, config, env.getTimeSource(), LoggerFactory.getLogger(AggregateTreeTest.class));
     List<Boolean> completedWithAllAggregates = new ArrayList<>();
-    List<Exception> failures = new ArrayList<>();
 
-    testObj.setHandle(root, new Continuation<Boolean, Exception>() {
-      @Override
-      public void receiveResult(Boolean result) {
-        completedWithAllAggregates.add(aggregateList.getAggregateDescriptor(root) != null && aggregateList.getAggregateDescriptor(left) != null && aggregateList.getAggregateDescriptor(right) != null);
-      }
-      @Override
-      public void receiveException(Exception e) {
-        failures.add(e);
-      }
-    });
+    CompletableFuture<Boolean> rebuilt = testObj.setHandle(root);
+    var _ = rebuilt.thenRun(() -> completedWithAllAggregates.add(aggregateList.getAggregateDescriptor(root) != null && aggregateList.getAggregateDescriptor(left) != null && aggregateList.getAggregateDescriptor(right) != null));
 
-    assertEquals(List.of(), failures);
+    assertEquals(true, rebuilt.getNow(null));
     assertEquals(List.of(true), completedWithAllAggregates);
   }
 }
