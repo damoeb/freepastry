@@ -1,18 +1,18 @@
 # FreePastry security handoff
 
-2026-11-27
+2026-11-29
 
-Every finding of the 2026-11-05 security review is fixed on `java25-upgrade`: critical and high on 2026-11-05, medium and low on 2026-11-19. A second, resilience-focused analysis (2026-11-23: overlay attacks, denial of service, applications and trust) added waves A to D; waves A and B (apart from Past and Glacier response binding) and phases P0b, P2 and P3 of the secure design are fixed below. The plan for the rest: `docs/security/SECURE-DESIGN.md` (approved 2026-11-27), coverage of the team's attack taxonomy: `docs/security/ATTACK-COVERAGE.md`, overview for readers: the slide deck in `docs/presentation/`.
+Every finding of the 2026-11-05 security review is fixed on `master` (merged from `java25-upgrade` with PR #1 on 2026-11-27): critical and high on 2026-11-05, medium and low on 2026-11-19. A second, resilience-focused analysis (2026-11-23: overlay attacks, denial of service, applications and trust) added waves A to D; waves A and B (apart from Glacier) and phases P0, P0b, P1, P2 and P3 of the secure design are fixed below. The plan for the rest: `docs/security/SECURE-DESIGN.md` (approved 2026-11-27), coverage of the team's attack taxonomy: `docs/security/ATTACK-COVERAGE.md`, overview for readers: the slide deck in `docs/presentation/`.
 
 ## Where things stand
 
 | Item | State |
 | --- | --- |
-| Branch | `java25-upgrade` (the user calls it "develop"), pushed, PR #1 on GitHub `damoeb/freepastry` |
-| Default build | `./mvnw -B clean verify`: BUILD SUCCESS at `0407ff49`, 1527 tests, 0 failures, 1 skipped (a POSIX-only test) |
-| Integration build | `./mvnw -B clean verify -Pintegration`: BUILD SUCCESS, 11 tests, about 20 min. It runs only the integration-tagged tests, so run both builds |
+| Branch | `master` on GitHub `damoeb/freepastry`; since PR #1 was merged, commits go directly to `master` |
+| Default build | `./mvnw -B clean verify`: BUILD SUCCESS at `6bbd926d`, 1573 tests, 0 failures, 1 skipped (a POSIX-only test) |
+| Integration build | `./mvnw -B clean verify -Pintegration`: BUILD SUCCESS at `5ea7a364`, 13 tests, about 20 min on a Mac that stays awake (on battery `caffeinate -s` does not hold, and sleep shows up as fork timeouts). It runs only the integration-tagged tests, so run both builds |
 | Java | `export JAVA_HOME=$HOME/.sdkman/candidates/java/25.0.5.0+9-amzn PATH=$JAVA_HOME/bin:$PATH` before `./mvnw` |
-| Other branches | `master`, `upgdate`, `wip-ep-snapshot` (old, user-made); agent worktrees under `.claude/worktrees/` while work is in flight |
+| Other branches | `upgdate`, `wip-ep-snapshot` (old, user-made, kept); agent worktrees under `.claude/worktrees/` while work is in flight |
 | Dependency scan | Every build writes a CycloneDX SBOM per module; OSV-Scanner on all of them at `0407ff49`: no known vulnerabilities. `-Psecurity-scan` (OWASP dependency-check) needs `NVD_API_KEY` |
 | Local notes (not versioned) | `.git/q4/HANDOFF.md` (overall brief) and `.git/q4/security-review-2026-11-05.md` (full review with file and line references) |
 
@@ -78,6 +78,13 @@ Each fix has a test that fails on the code before it, reproducing the attack (fo
 | Half-open sockets from a few IPs evicted every established peer; TLS handshake floods delayed processing (P2) | `15984089`, `9d976c19`, `0f8a9134`, `1613c84a`, `5039c292` | Accept and datagram token buckets per /24 or /64 and global; unauthenticated and established socket pools with pinning of leaf-set and routing-table peers; bounded TLS handshake executor; pinned sources bypass the per-prefix datagram budget so a spoofed flood cannot drop a neighbour's pongs |
 | One peer could flood messages, hog big-message memory or trickle a message forever; Past sockets preallocated announced sizes (OOM); FileTransfer had no file cap or read timeout; maintenance requests were unbounded (P3) | `73f9c8f7`, `7750a324`, `f6ec198c`, `36922c8a`, `0407ff49` | Per-peer and per-prefix message buckets with read pausing and a per-pass cap; per-peer memory shares and deadlines; Past buffers grow with arriving bytes; FileTransfer caps and timeout; maintenance budgets |
 | PAST: an insert whose `checkAndStore` failed kept its lock | `bb0ba4a3` | Lock released on every path |
+| Scribe's public calls from an application thread touched the tree state off the selector thread (HashMap corruption in `SplitStreamRegressionTest`) | `bd4521eb`, `f3580d76` | Public calls hop to the selector thread |
+| The priority layer's budgets used the address a peer claims in its header, so an insider claiming a neighbour's address took its pin and drained its bucket | `d8ae3d22`, `f68eac26`, `1547489e` | Budgets count against the real remote IP of the TCP socket |
+| The route table patch throttle remembered every previous hop (memory grows with distinct senders) | `afc85a39`, `1cff9f11`, `cd9a2e9c` | LRU, at most `pastry_budget_max_peers` previous hops |
+| An insider's route row of unknown handles made a certified node open a verification connection to each | `1ed6e379`, `cd6384eb` | Verification connections only within the supplying peer's identity probe budget |
+| Past (wave B2): any node could answer another node's request; a node stored inserts for ids it is no replica of; replication acted on unsolicited responses; ExpiringPast's replica fetch skipped `checkInsert` | `b9412322`, `4a7ba122`, `78d1de77`, `7b5adbfe`, `08feb782`, `26ec901f`, `b93621ea` | A response completes only the request sent to that node (the app socket reports its peer); stores only as a replica; replication only for requested ids; fetched replicas checked |
+| Routing-table capture (P1): a full slot took any closer handle at once, an unsolicited route row put every handle, one forged low RTT stuck forever, fast-pinging colluders captured slots | `881e31a0`, `78d15239`, `c41ceb04`, `519ba78d`, `349b7099`, `c502f570`, `a79b3ab9` | Certified mode keeps 3 handles per slot and picks a random near-best next hop (SecureRandom); replacement needs a margin and tenure; proximity is the median of the last 8 fresh RTTs; unsolicited rows put only their sender and fill holes; PNS measures each candidate and stops after 128 rows. Numbers: `docs/security/SECURE-DESIGN.md` |
+| PeerReview, file transfer and the output buffers created world-readable files; failed socket opens and throwing receivers could flood the log | `263543b8`, `19f6d805`, `b07c4230` | Owner-only files and directories; at most 10 lines per kind per minute, then a summary |
 
 ## Open security findings
 
@@ -88,18 +95,19 @@ None from the review. Known remaining limits (by design or not worth the change 
 - **On-path liveness spoofing:** the PING nonce only stops off-path senders; an on-path observer can still echo a ping.
 - **Plain mode** trusts join answers and unauthenticated senders; use certified mode on untrusted networks.
 - **Routing and joins under a colluding minority:** routing-table slots go to the lowest RTT, one bootstrap answer is trusted, routes are single-path, mutable Past lookups trust one answer, there is no revocation. Planned in `docs/security/SECURE-DESIGN.md` (phases P0 to P9) and waves C and D; privacy and metadata are wave E.
-- **Past and Glacier response binding:** requests are matched by a counter and the responder is not checked (wave B2, in progress for Past, Glacier after its futures migration).
+- **Glacier response binding and limits:** Glacier requests are matched by a counter and the responder is not checked (B2); fragment ids ≥ `numFragments` are not rejected on store (B8); owner keys have no size or exponent bound and no expiry cap (B6). Past is done; Glacier's futures migration, its prerequisite, is merged.
+- **Past response binding in certified rings:** covered by tests in plain socket rings only; a certified-ring test is still open. Past answers go to the source a message names (reflection).
 
 ## Watch items and known limits
 
 - **pki test hang:** not reproduced in about 660 runs. The original log showed the forked test JVM stuck at shutdown after all tests passed; the suspect is Jazzer's agent attach. If it recurs, capture a `jstack` of the fork before the worktree is removed.
 - **Rendezvous/NAT and the handshake deadline:** these paths call `handshakeCompleted()` but have only unit coverage of it; watch the integration tests.
-- **Budgets keyed on claimed addresses:** the priority layer's message buckets use the address a peer claims in its header, so a certified insider claiming a neighbour's address shares its bucket and pinned factor (only pauses reads). Fix in progress.
+- **Solicited join answers and the per-peer budget (P3):** a draft exemption for answers to a join this node asked for is in `.git/q4/logs/p3-peer-budgets/followup/solicited-join-exemption.diff` (local, not versioned). Not committed, because no test fails without it; apply it only with a red test.
 - **Simulator blind spot:** the direct simulator passes message objects, not bytes, so wire bugs show only in the socket-ring tests (`SocketRing`, `WireRoundTrip` in the pastry test-jar).
 
 ## How to work in this repo
 
-- **Pushes go to PR #1** (`java25-upgrade` → `master` on GitHub, approved); never touch `master`. Agent work happens in a worktree branch and is cherry-picked into `java25-upgrade`.
+- **Commits go directly to `master`** and are pushed once both builds are green on that exact commit. Agent work happens in a worktree branch based on `master` and is cherry-picked or rebased onto it.
 - **Prove every fix:** the test must fail on the pre-fix code for the right reason, then pass.
 - **Verify after merging:** run both full builds (default and `-Pintegration`). Parallel Maven runs share `~/.m2`, so serialize builds with a lock directory.
 - **Commits** use Arlo notation (`B:`, `t:`, `D:` …) and end with the `Co-Authored-By: Claude` trailer.
@@ -112,6 +120,9 @@ None from the review. Known remaining limits (by design or not worth the change 
 - [x] Medium and low findings of the 2026-11-05 review (2026-11-19)
 - [x] Resilience wave A and wave B outside Past and Glacier (2026-11-23 to 27)
 - [x] Secure design approved; P0b (SBOM, scan profile, jqwik), P2 (socket budgets), P3 (peer budgets)
-- [ ] Wave B for Past and Glacier (response binding, replica checks, Glacier fragment ids and key limits)
-- [ ] Secure design P0 (adversarial harness, baseline) and then P1, P4 to P9
+- [x] Wave B for Past (response binding, replica checks)
+- [x] Secure design P0 (adversarial harness, baseline in `rice.pastry.adversary`)
+- [ ] Wave B for Glacier (response binding, fragment ids, key limits)
+- [x] Secure design P1 (hardened routing, 2026-11-29)
+- [ ] Secure design P4 to P9
 - [ ] Wave E (privacy and metadata)
