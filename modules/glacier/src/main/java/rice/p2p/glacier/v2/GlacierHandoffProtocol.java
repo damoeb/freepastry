@@ -222,6 +222,11 @@ final class GlacierHandoffProtocol {
       final Fragment thisFragment = dataMessage.getFragment(i);
       final Manifest thisManifest = dataMessage.getManifest(i);
 
+      if (!locator.isFragmentId(thisKey.fragmentId())) {
+        logger.warn("Handoff: {} has a fragment id the ring does not have -- discarding", thisKey);
+        continue;
+      }
+
       if ((thisFragment != null) && (thisManifest != null)) {
         logger.info("Handoff: Received Fragment+Manifest for {}", thisKey);
 

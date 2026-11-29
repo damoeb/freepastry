@@ -189,6 +189,11 @@ final class GlacierRequestHandler {
       final Fragment thisFragment = dataMessage.getFragment(i);
       final Manifest thisManifest = dataMessage.getManifest(i);
 
+      if (!locator.isFragmentId(thisKey.fragmentId())) {
+        logger.warn("Data: {} has a fragment id the ring does not have -- discarding", thisKey);
+        continue;
+      }
+
       if ((thisFragment != null) && (thisManifest != null)) {
         logger.info("Data: Fragment+Manifest for {}", thisKey);
 

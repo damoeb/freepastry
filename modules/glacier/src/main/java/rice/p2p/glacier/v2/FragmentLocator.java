@@ -53,6 +53,13 @@ final class FragmentLocator {
     this.numFragments = numFragments;
   }
 
+  /**
+   * @return whether the ring has a fragment with this id: from 0 up to the number of fragments, exclusive
+   */
+  boolean isFragmentId(int fragmentId) {
+    return fragmentId >= 0 && fragmentId < numFragments;
+  }
+
   private static byte[] getDistance(double d) {
     byte[] result = new byte[20];
 
