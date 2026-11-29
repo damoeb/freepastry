@@ -25,6 +25,24 @@ pastry_rt_min_tenure_millis = 600000
 # and handles for empty slots; other handles need a second sender
 pastry_rt_unsolicited_row_interval_millis = 5000
 
+# secure routing (secure design 2b): a lookup that asks for it (SendOptions.setSecure, PastryEndpoint.routeSecure)
+# is answered by a signed receipt of the node that delivers it as the root; the originator checks signature, root
+# closeness and the density of the root's leaf set. Always on in certified mode; plain mode turns it on here.
+pastry_secure_routing = false
+# no valid receipt in this time fails the lookup's test
+pastry_secure_receipt_timeout_millis = 5000
+# the mean id spacing of the receipt's leaf set may differ from the originator's own estimate by this factor, up or down.
+# 2.0 flags 1.5-2.2 % of the honest lookups (both spacings are the mean of 24 gaps and differ by about 30 % by chance),
+# 2.5 flags 0.3 % (harness, N = 200) and still catches a root that answers with a leaf set of colluders (f = 0.2: 5 times sparser)
+pastry_secure_density_gamma = 2.5
+# receipts a node signs: all together per second (and burst), and per previous hop of the lookup (signing is CPU)
+pastry_secure_receipts_per_second = 50
+pastry_secure_receipt_burst = 100
+pastry_secure_receipts_per_peer_per_second = 5
+pastry_secure_receipt_per_peer_burst = 10
+# secure lookups of this node that wait for a receipt at most; beyond it the oldest fails
+pastry_secure_max_pending_lookups = 1024
+
 # leafset size
 pastry_lSetSize = 24
 

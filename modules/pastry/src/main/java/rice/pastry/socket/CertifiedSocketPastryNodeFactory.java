@@ -29,6 +29,8 @@ import rice.environment.random.RandomSource;
 import rice.environment.random.SecureRandomSource;
 import rice.pastry.NodeHandle;
 import rice.pastry.PastryNode;
+import rice.pastry.secure.CertificateNodeSigner;
+import rice.pastry.secure.NodeSigner;
 import rice.pastry.standard.CertifiedNodeIdFactory;
 import rice.pastry.standard.NodeIdCertificate;
 
@@ -120,6 +122,22 @@ public class CertifiedSocketPastryNodeFactory extends SocketPastryNodeFactory {
   @Override
   protected int getRouteSetCapacity() {
     return requirePositive("pastry_rtMax_certified", environment.getParameters().getInt("pastry_rtMax_certified"));
+  }
+
+  /** Certified mode always has secure routing (design 2b): the root receipts are signed with the node's own key. */
+  @Override
+  protected boolean isSecureRoutingEnabled() {
+    return true;
+  }
+
+  /** Signs with the key and certificate of the key store the TLS layer uses. */
+  @Override
+  protected NodeSigner getNodeSigner(PastryNode pn) {
+    try {
+      return CertificateNodeSigner.fromKeyStore(store, keyPassword);
+    } catch (GeneralSecurityException e) {
+      throw new IllegalStateException("The key store has no usable node key: " + e.getMessage(), e);
+    }
   }
 
   /** A {@code SecureRandom}-backed source: {@code java.util.Random} can be predicted from its outputs. */

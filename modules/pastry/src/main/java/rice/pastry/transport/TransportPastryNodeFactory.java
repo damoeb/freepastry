@@ -38,6 +38,7 @@ package rice.pastry.transport;
 
 import java.io.IOException;
 
+import org.jspecify.annotations.Nullable;
 import rice.environment.Environment;
 import rice.environment.random.RandomSource;
 import rice.pastry.NodeHandle;
@@ -62,6 +63,8 @@ import rice.pastry.standard.ProximityNeighborSelector;
 import rice.pastry.standard.RandomizedRouterStrategy;
 import rice.pastry.standard.RapidRerouter;
 import rice.pastry.standard.StandardRouteSetProtocol;
+import rice.pastry.secure.NodeSigner;
+import rice.pastry.secure.SecureRouting;
 import rice.pastry.standard.StandardRouter;
 
 @SuppressWarnings("unchecked")
@@ -113,6 +116,16 @@ public abstract class TransportPastryNodeFactory extends PastryNodeFactory {
         nodeHandleAdapter, nodeHandleAdapter, nodeHandleAdapter, handleFactory);
 
     router.register();
+
+    if (isSecureRoutingEnabled()) {
+      NodeSigner signer = getNodeSigner(pn);
+      if (signer == null) {
+        throw new IllegalStateException("pastry_secure_routing is on, but this factory has no signer for its nodes");
+      }
+      SecureRouting secureRouting = getSecureRouting(pn, signer);
+      secureRouting.register();
+      pn.setSecureRouting(secureRouting);
+    }
 
     registerApps(pn, leafSet, routeTable, nodeHandleAdapter, handleFactory);
 
@@ -166,6 +179,29 @@ public abstract class TransportPastryNodeFactory extends PastryNodeFactory {
    */
   protected RandomSource getRoutingRandomSource(PastryNode pn) {
     return pn.getEnvironment().getRandomSource();
+  }
+
+  /**
+   * Whether this factory's nodes run secure routing (design 2b): signed root receipts for secure lookups and the
+   * routing failure test. {@code pastry_secure_routing}, off by default in plain mode; the certified factory always
+   * does.
+   */
+  protected boolean isSecureRoutingEnabled() {
+    return environment.getParameters().getBoolean("pastry_secure_routing");
+  }
+
+  /**
+   * The signer of a new node, used when {@link #isSecureRoutingEnabled()}: the certified factory signs with the key
+   * of its key store, the direct simulator with a deterministic {@code SimulatedSigner}.
+   */
+  protected @Nullable NodeSigner getNodeSigner(PastryNode pn) {
+    return null;
+  }
+
+  /** The secure routing service of a new node; a subclass can install one of a dishonest node (the adversarial harness). */
+  protected SecureRouting getSecureRouting(PastryNode pn, NodeSigner signer) {
+    return new SecureRouting(pn, signer, getRoutingRandomSource(pn),
+        SecureRouting.Config.fromParameters(pn.getEnvironment().getParameters()));
   }
 
   protected void registerApps(PastryNode pn, LeafSet leafSet, RoutingTable routeTable, NodeHandleAdapter nodeHandleAdapter, NodeHandleFactory<?> handleFactory) {

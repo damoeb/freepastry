@@ -66,6 +66,8 @@ import rice.pastry.leafset.LeafSet;
 import rice.pastry.leafset.LeafSetProtocol;
 import rice.pastry.routing.RouteMessage;
 import rice.pastry.routing.RoutingTable;
+import rice.pastry.secure.NodeSigner;
+import rice.pastry.secure.SimulatedSigner;
 import rice.pastry.standard.ConsistentJoinConfig;
 import rice.pastry.standard.ProximityNeighborSelector;
 import rice.pastry.standard.StandardLeafSetProtocol;
@@ -249,6 +251,15 @@ public class DirectPastryNodeFactory extends TransportPastryNodeFactory {
     });
 
     return nodeHandleAdapter;
+  }
+
+  /**
+   * The simulator has no certificates: nodes sign their root receipts with a deterministic {@link SimulatedSigner},
+   * keyed by the run's {@code random_seed}.
+   */
+  @Override
+  protected NodeSigner getNodeSigner(PastryNode pn) {
+    return new SimulatedSigner(pn.getNodeId(), environment.getParameters().getString("random_seed"));
   }
 
   /**

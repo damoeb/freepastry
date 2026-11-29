@@ -45,6 +45,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 
+import org.jspecify.annotations.Nullable;
 import org.mpisws.p2p.transport.priority.PriorityTransportLayer;
 import org.mpisws.p2p.transport.util.OptionsFactory;
 import rice.Destructible;
@@ -72,6 +73,8 @@ import rice.pastry.leafset.LeafSet;
 import rice.pastry.routing.RouteMessageNotification;
 import rice.pastry.routing.RouteSet;
 import rice.pastry.routing.SendOptions;
+import rice.pastry.secure.LookupVerdict;
+import rice.pastry.secure.SecureRouting;
 import rice.pastry.standard.StandardAddress;
 
 /**
@@ -178,7 +181,29 @@ public class PastryEndpoint extends PastryAppl implements Endpoint {
     logger.trace("[{}] route {} to {}", thePastryNode, msg, key);
 
     PastryEndpointMessage endpointMessage = new PastryEndpointMessage(this.getAddress(), msg, thePastryNode.getLocalHandle());
-    return routeHelper(key, endpointMessage, hint, deliverAckToMe, options);
+    return routeHelper(key, endpointMessage, hint, deliverAckToMe, options, null);
+  }
+
+  /**
+   * Routes a message as a secure lookup (design 2b): the node that delivers it as the root of {@code key} sends this
+   * node a signed receipt, and the routing failure test (signature, closest id, density of its leaf set) decides
+   * whether the lookup reached the true root. On failure the verdict says why; redundant routing is a later phase.
+   *
+   * @param key the key
+   * @param msg the message to deliver
+   * @param hint the first hop, may be null
+   * @return the verdict, completed when the receipt has been checked or {@code pastry_secure_receipt_timeout_millis}
+   *     has passed; fails with an {@link UnsupportedOperationException} if the node has no secure routing
+   *     (plain mode without {@code pastry_secure_routing})
+   */
+  public CompletableFuture<LookupVerdict> routeSecure(Id key, RawMessage msg, NodeHandle hint) {
+    if (thePastryNode.getSecureRouting() == null) {
+      return CompletableFuture.failedFuture(new UnsupportedOperationException("this node has no secure routing: pastry_secure_routing is off"));
+    }
+    PastryEndpointMessage endpointMessage = new PastryEndpointMessage(this.getAddress(), msg, thePastryNode.getLocalHandle());
+    CompletableFuture<LookupVerdict> verdict = new CompletableFuture<>();
+    routeHelper(key, endpointMessage, hint, null, null, verdict);
+    return verdict;
   }
 
   /**
@@ -189,7 +214,8 @@ public class PastryEndpoint extends PastryAppl implements Endpoint {
    * d) calls router.route(rm);
    *
    */
-  private MessageReceipt routeHelper(Id key, final PastryEndpointMessage endpointMessage, final NodeHandle hint, final DeliveryNotification deliverAckToMe, Map<String, Object> options) {
+  @SuppressWarnings("FutureReturnValueIgnored") // the callback completes the caller's future
+  private MessageReceipt routeHelper(Id key, final PastryEndpointMessage endpointMessage, final NodeHandle hint, final DeliveryNotification deliverAckToMe, Map<String, Object> options, @Nullable CompletableFuture<LookupVerdict> secureVerdict) {
     if (options == null) options = this.options;
     logger.debug("routeHelper({},{},{},{}).init()", key, endpointMessage, hint, deliverAckToMe);
     if ((key == null) && (hint == null)) {
@@ -209,6 +235,17 @@ public class PastryEndpoint extends PastryAppl implements Endpoint {
         thePastryNode.getConfig().routeMsgVersion());
 
     routeMessage.setPrevNode(thePastryNode.getLocalHandle());
+    if (secureVerdict != null) {
+      SecureRouting secureRouting = thePastryNode.getSecureRouting();
+      if (secureRouting == null) throw new IllegalStateException("no secure routing on " + thePastryNode);
+      secureRouting.beginLookup(routeMessage).whenComplete((verdict, failure) -> {
+        if (failure != null) {
+          secureVerdict.completeExceptionally(failure);
+        } else {
+          secureVerdict.complete(verdict);
+        }
+      });
+    }
     if (noKey) {
       routeMessage.getOptions().setMultipleHopsAllowed(false);
       routeMessage.setDestinationHandle((rice.pastry.NodeHandle)hint);

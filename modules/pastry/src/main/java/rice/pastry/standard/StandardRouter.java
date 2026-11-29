@@ -59,6 +59,7 @@ import rice.pastry.routing.RouteSet;
 import rice.pastry.routing.Router;
 import rice.pastry.routing.RouterAddress;
 import rice.pastry.routing.RouterStrategy;
+import rice.pastry.secure.SecureRouting;
 import rice.pastry.transport.PastryMessageReceipt;
 import rice.pastry.transport.PastryMessageSendListener;
 
@@ -252,6 +253,12 @@ public class StandardRouter extends PastryAppl implements Router {
         return;
       }
       msg.setNextHop(nextHop);
+    }
+
+    // a secure lookup that is delivered here gets its signed receipt before the application sees it (design 2b)
+    if (msg.getOptions().isSecure() && thePastryNode.getLocalHandle().equals(msg.getNextHop())) {
+      SecureRouting secureRouting = thePastryNode.getSecureRouting();
+      if (secureRouting != null) secureRouting.rootDelivered(msg);
     }
 
     // this wasn't being called often enough in its previous location, moved here Aug 11, 2006

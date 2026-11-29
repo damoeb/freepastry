@@ -84,6 +84,7 @@ import rice.pastry.messaging.PastryRawMessage;
 import rice.pastry.routing.InitiateRouteSetMaintenance;
 import rice.pastry.routing.RouteSetProtocol;
 import rice.pastry.routing.Router;
+import rice.pastry.secure.SecureRouting;
 import rice.pastry.routing.RoutingTable;
 import rice.pastry.transport.DefaultPastryMessageReceipt;
 import rice.pastry.transport.PastryMessageReceipt;
@@ -203,6 +204,22 @@ public class PastryNode implements
    */
   public MaintenanceBudget getMaintenanceBudget() {
     return maintenanceBudget;
+  }
+
+  /** secure routing (design 2b): null in plain mode, where lookups carry no receipt */
+  private @Nullable SecureRouting secureRouting;
+
+  /**
+   * @return the secure routing service of this node (the routing failure test and the root receipts, design 2b), or
+   *     null if the node was built without one: plain mode, unless {@code pastry_secure_routing} is set
+   */
+  public @Nullable SecureRouting getSecureRouting() {
+    return secureRouting;
+  }
+
+  /** Installs the secure routing service; called by the node factory. */
+  public void setSecureRouting(SecureRouting secureRouting) {
+    this.secureRouting = secureRouting;
   }
 
   public void boot(Object o) {
