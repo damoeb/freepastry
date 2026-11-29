@@ -1,7 +1,10 @@
 package rice.pastry.secure;
 
 import java.math.BigInteger;
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
 import rice.pastry.Id;
 
 /**
@@ -40,7 +43,12 @@ public final class DensityTest {
    *     {@link #MINIMUM_IDS} distinct ids
    */
   public static double meanSpacing(List<Id> idsInRingOrder) {
-    return 0.0;
+    Set<Id> distinct = new LinkedHashSet<>(idsInRingOrder);
+    if (distinct.size() < MINIMUM_IDS) return Double.NaN;
+    if (distinct.size() < idsInRingOrder.size()) return 1.0 / distinct.size();
+    List<Id> ids = new ArrayList<>(distinct);
+    BigInteger arc = value(ids.get(ids.size() - 1)).subtract(value(ids.get(0))).mod(RING_SIZE);
+    return arc.doubleValue() / RING_SIZE.doubleValue() / (ids.size() - 1);
   }
 
   /**
@@ -50,11 +58,25 @@ public final class DensityTest {
    * @return the verdict; {@link Verdict#PASSED} if either spacing is not a number
    */
   public static Verdict check(double receiptSpacing, double ownSpacing, double gamma) {
+    if (!(gamma > 1)) throw new IllegalArgumentException("gamma must be above 1: " + gamma);
+    if (Double.isNaN(receiptSpacing) || Double.isNaN(ownSpacing)) return Verdict.PASSED;
+    if (receiptSpacing > gamma * ownSpacing) return Verdict.TOO_SPARSE;
+    if (receiptSpacing < ownSpacing / gamma) return Verdict.TOO_DENSE;
     return Verdict.PASSED;
   }
 
-  /** The id as a non-negative number, most significant byte first. */
+  /** The clockwise distance from one id to another, as a number in [0, 2^160). */
+  static BigInteger clockwiseDistance(Id from, Id to) {
+    return value(to).subtract(value(from)).mod(RING_SIZE);
+  }
+
+  /** The id as a non-negative number. {@link Id#toByteArray()} writes the least significant byte first. */
   static BigInteger value(Id id) {
-    return new BigInteger(1, id.toByteArray());
+    byte[] leastSignificantFirst = id.toByteArray();
+    byte[] mostSignificantFirst = new byte[leastSignificantFirst.length];
+    for (int i = 0; i < mostSignificantFirst.length; i++) {
+      mostSignificantFirst[i] = leastSignificantFirst[leastSignificantFirst.length - 1 - i];
+    }
+    return new BigInteger(1, mostSignificantFirst);
   }
 }

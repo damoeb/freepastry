@@ -24,8 +24,8 @@ class DensityTestTest {
       BigInteger value = BigInteger.valueOf((long) (fraction * FRACTION_SCALE)).multiply(RING).shiftRight(50).mod(RING);
       byte[] raw = value.toByteArray();
       byte[] padded = new byte[Id.IdBitLength / 8];
-      int copy = Math.min(raw.length, padded.length);
-      System.arraycopy(raw, raw.length - copy, padded, padded.length - copy, copy);
+      // Id.build(byte[]) reads the least significant byte first
+      for (int b = 0; b < padded.length && b < raw.length; b++) padded[b] = raw[raw.length - 1 - b];
       ids.add(Id.build(padded));
     }
     return ids;
@@ -34,10 +34,12 @@ class DensityTestTest {
   @Test
   @DisplayName("the id order of BigInteger and of Id agree, so the arithmetic on ids is the ring's")
   void valueFollowsIdOrder() {
-    Id low = Id.build("1000000000000000000000000000000000000000");
-    Id high = Id.build("9000000000000000000000000000000000000000");
-    assertTrue(DensityTest.value(low).compareTo(DensityTest.value(high)) < 0);
+    // ids that differ in a low word and in the top word: the order must follow the most significant word
+    Id low = Id.build("00000000000000000000000000000000FFFFFFFF");
+    Id high = Id.build("0100000000000000000000000000000000000000");
     assertTrue(low.compareTo(high) < 0);
+    assertTrue(DensityTest.value(low).compareTo(DensityTest.value(high)) < 0);
+    assertEquals(new java.math.BigInteger("00000000000000000000000000000000FFFFFFFF", 16), DensityTest.value(low));
   }
 
   @Test
