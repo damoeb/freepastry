@@ -275,6 +275,86 @@ Found on the way (both fixed in P1, both affect plain mode too):
 - **PNS measured the wrong node** (FreePastry 2.1): `ProximityNeighborSelectionApplication.closestToMe` asked the proximity of the same handle for every candidate, so the joiner's choice among a row's handles was arbitrary, and with 3 handles per slot the walk through route rows could go round in a circle for ever (N = 1000, seeds 4 and 5: about 970 nodes never ready, 4.9 million route row requests in one run). It now measures each candidate and stops after 128 route rows (`ThreeHandleRingFormsTest`).
 - **The simulator gave received messages no sender:** the direct transport hands over the sender's object without a deserializer, so `BroadcastRouteRow.getSender()` was null and the P3 route-row broadcast budget treated every simulated row as the node's own. `PastryNode.messageReceived` now sets the transport's peer when the sender is missing; over sockets nothing changes.
 
+#### After P4 (failure test, 2026-11-29, `q4-p4-failure-test`)
+
+Secure lookups are in the harness (`Scenario.secureLookups(true)`, cell label suffix ` secure`): every lookup of the workload is a `PastryEndpoint.routeSecure` lookup, and the run reports the verdict of the originator's routing failure test against the oracle. **Detection rate:** of the secure lookups that did not end with an answer from the oracle's root, the fraction whose test did not pass. **False positive rate:** of the lookups that did, answered by an honest root, the fraction whose test did not pass. Lookups whose true root is malicious and answers are in neither (a root that forges its own receipt is the `ForgeReceipt` cell's subject). The non-secure cells of the baseline do not move (the matrix and smoke baselines of P1 are unchanged, the determinism test is green); the secure cells are new lines in `baseline-matrix.jsonl` (24 cells, 5 seeds) and `baseline-smoke.jsonl` (3 cells, 1 seed). `SecureLookupMatrixTest` (`-Pintegration`) records them; its 120 runs took 84 s with 4 threads.
+
+Matrix, N = 200 and 1000, `f = 0.2` unless the cell says `f=0.0`, 5 seeds, `pastry_secure_density_gamma = 2.5`:
+
+| Cell | Lookup success | Detection (p5) | False positives | Undetected per run |
+| --- | --- | --- | --- | --- |
+| N=200 f=0.0 none churn=none | 1.0000 | -1.0000 (-1.0000) | 0.0040 | 0.0 |
+| N=200 f=0.2 Drop churn=none | 0.6677 | 1.0000 (1.0000) | 0.0017 | 0.0 |
+| N=200 f=0.2 Drop+FastPing churn=none | 0.5708 | 1.0000 (1.0000) | 0.0006 | 0.0 |
+| N=200 f=0.2 Misroute+FastPing churn=none | 0.7808 | 1.0000 (1.0000) | 0.0016 | 0.0 |
+| N=200 f=0.2 Misroute+ForgeReceipt churn=none | 0.8595 | 0.9860 (0.9364) | 0.0034 | 1.6 |
+| N=200 f=0.2 LieInJoin churn=none | 0.9998 | 0.0000 (0.0000) | 0.0031 | 0.2 |
+| N=200 f=0.0 none churn 1 h | 0.9938 | 0.7655 (0.5714) | 0.0027 | 1.8 |
+| N=200 f=0.2 Drop churn 1 h | 0.6688 | 0.9959 (0.9922) | 0.0034 | 1.6 |
+| N=200 f=0.2 Drop+FastPing churn 1 h | 0.5590 | 0.9976 (0.9916) | 0.0009 | 1.2 |
+| N=200 f=0.2 Misroute+FastPing churn 1 h | 0.7783 | 0.9944 (0.9902) | 0.0037 | 1.4 |
+| N=200 f=0.2 Misroute+ForgeReceipt churn 1 h | 0.8485 | 0.9815 (0.9272) | 0.0025 | 2.8 |
+| N=200 f=0.2 LieInJoin churn 1 h | 0.9940 | 0.7067 (0.5000) | 0.0025 | 2.4 |
+| N=1000 f=0.0 none churn=none | 1.0000 | -1.0000 (-1.0000) | 0.0018 | 0.0 |
+| N=1000 f=0.2 Drop churn=none | 0.6013 | 1.0000 (1.0000) | 0.0008 | 0.0 |
+| N=1000 f=0.2 Drop+FastPing churn=none | 0.4965 | 1.0000 (1.0000) | 0.0003 | 0.0 |
+| N=1000 f=0.2 Misroute+FastPing churn=none | 0.6782 | 1.0000 (1.0000) | 0.0007 | 0.0 |
+| N=1000 f=0.2 Misroute+ForgeReceipt churn=none | 0.8133 | 0.9929 (0.9817) | 0.0014 | 1.6 |
+| N=1000 f=0.2 LieInJoin churn=none | 1.0000 | -1.0000 (-1.0000) | 0.0017 | 0.0 |
+| N=1000 f=0.0 none churn 1 h | 0.9905 | 0.8060 (0.7000) | 0.0045 | 2.2 |
+| N=1000 f=0.2 Drop churn 1 h | 0.5977 | 0.9978 (0.9912) | 0.0057 | 1.0 |
+| N=1000 f=0.2 Drop+FastPing churn 1 h | 0.4775 | 0.9984 (0.9968) | 0.0046 | 1.0 |
+| N=1000 f=0.2 Misroute+FastPing churn 1 h | 0.6723 | 0.9954 (0.9899) | 0.0070 | 1.8 |
+| N=1000 f=0.2 Misroute+ForgeReceipt churn 1 h | 0.7978 | 0.9845 (0.9732) | 0.0044 | 3.8 |
+| N=1000 f=0.2 LieInJoin churn 1 h | 0.9928 | 0.8175 (0.7778) | 0.0034 | 1.6 |
+
+Reading:
+
+- **Dropped and misrouted lookups are detected:** `Drop` 1.0000 (no churn) and 0.9959 to 0.9978 (churn) at N = 200 and 1000, `Drop+FastPing` 1.0000 and 0.9976 to 0.9984, `Misroute+FastPing` 1.0000 and 0.9944 to 0.9954, so the target of 0.99 holds in every such cell. The lookups themselves still fail as before (lookup success 0.48 to 0.78): redundant routing on failure is P5, P4 only lets the originator know. Without churn nothing is missed; with churn the 1 to 4 undetected lookups per run are churn races (a node joined or left near the key while the lookup ran, so the root that answered was the root it knew, with a valid receipt, and the oracle's root is another): no routing failure test can tell these, and the honest cell with churn shows the same 2 per run.
+- **False positives at `f = 0`:** 0.0040 (N = 200) and 0.0018 (N = 1000) without churn, 0.0027 and 0.0045 with churn; the worst cell of the matrix is 0.0070 (`Misroute+FastPing`, N = 1000, churn), under the target of 0.01. All the smoke-cell false alarms are density verdicts (`TOO_SPARSE` about twice as often as `TOO_DENSE`): no receipt was refused by the budget (`secureRefusedReceipts` is 0) and none failed its signature.
+- **A colluder root that answers with a leaf set of colluders fails the density test, mostly:** in `Misroute+ForgeReceipt` the colluder closest to the key signs a receipt for itself with the 12 colluders on each side of it (spread over a fifth of the ring's ids: 5 times sparser than an honest leaf set). Detection is 0.9860 and 0.9815 at N = 200, 0.9929 and 0.9845 at N = 1000 (p5 0.93 to 0.98), below the 0.99 of the other cells. The originator's estimate is the mean of the 24 gaps of its own leaf set, and so is the receipt's, so each is about 20 % off by chance, and a set that is 5 times too sparse is missed when the two errors together make a factor of 2 (the threshold is 2.5). The seed of the smoke test gets 0.91. Part 5's monitor (more samples) is the fix; the unit test with a forged set fails with `TOO_SPARSE` every time (`RootReceiptTest`).
+- **Cost:** one receipt per secure lookup: 1.0 message more per lookup (40.9 to 41.9 at N = 200, `f = 0`), signed once at the root and verified once at the originator.
+
+γ against false positives and detection (`SecureLookupMatrixTest.gammaSweep`, N = 200, 5 seeds, `f = 0.2` for the attacks):
+
+| γ | Cell | Churn | Lookup success | Detection (p5) | False positives |
+| --- | --- | --- | --- | --- | --- |
+| 1.5 | f=0.0 none | no churn | 1.0000 | -1.0000 (-1.0000) | 0.1408 |
+| 1.5 | f=0.2 Drop+FastPing | no churn | 0.5708 | 1.0000 (1.0000) | 0.1275 |
+| 1.5 | f=0.2 Misroute+ForgeReceipt | no churn | 0.8595 | 0.9988 (0.9938) | 0.1492 |
+| 1.5 | f=0.0 none | churn 1 h | 0.9938 | 0.7905 (0.5714) | 0.1772 |
+| 1.5 | f=0.2 Drop+FastPing | churn 1 h | 0.5590 | 0.9984 (0.9958) | 0.1281 |
+| 1.5 | f=0.2 Misroute+ForgeReceipt | churn 1 h | 0.8485 | 0.9947 (0.9856) | 0.1395 |
+| 2.0 | f=0.0 none | no churn | 1.0000 | -1.0000 (-1.0000) | 0.0212 |
+| 2.0 | f=0.2 Drop+FastPing | no churn | 0.5708 | 1.0000 (1.0000) | 0.0151 |
+| 2.0 | f=0.2 Misroute+ForgeReceipt | no churn | 0.8595 | 0.9969 (0.9909) | 0.0186 |
+| 2.0 | f=0.0 none | churn 1 h | 0.9938 | 0.7905 (0.5714) | 0.0221 |
+| 2.0 | f=0.2 Drop+FastPing | churn 1 h | 0.5590 | 0.9980 (0.9937) | 0.0175 |
+| 2.0 | f=0.2 Misroute+ForgeReceipt | churn 1 h | 0.8485 | 0.9934 (0.9856) | 0.0159 |
+| 2.5 | f=0.0 none | no churn | 1.0000 | -1.0000 (-1.0000) | 0.0040 |
+| 2.5 | f=0.2 Drop+FastPing | no churn | 0.5708 | 1.0000 (1.0000) | 0.0006 |
+| 2.5 | f=0.2 Misroute+ForgeReceipt | no churn | 0.8595 | 0.9860 (0.9364) | 0.0034 |
+| 2.5 | f=0.0 none | churn 1 h | 0.9938 | 0.7655 (0.5714) | 0.0027 |
+| 2.5 | f=0.2 Drop+FastPing | churn 1 h | 0.5590 | 0.9976 (0.9916) | 0.0009 |
+| 2.5 | f=0.2 Misroute+ForgeReceipt | churn 1 h | 0.8485 | 0.9815 (0.9272) | 0.0025 |
+| 3.0 | f=0.0 none | no churn | 1.0000 | -1.0000 (-1.0000) | 0.0010 |
+| 3.0 | f=0.2 Drop+FastPing | no churn | 0.5708 | 1.0000 (1.0000) | 0.0000 |
+| 3.0 | f=0.2 Misroute+ForgeReceipt | no churn | 0.8595 | 0.9751 (0.8818) | 0.0007 |
+| 3.0 | f=0.0 none | churn 1 h | 0.9938 | 0.7655 (0.5714) | 0.0003 |
+| 3.0 | f=0.2 Drop+FastPing | churn 1 h | 0.5590 | 0.9976 (0.9916) | 0.0000 |
+| 3.0 | f=0.2 Misroute+ForgeReceipt | churn 1 h | 0.8485 | 0.9563 (0.8013) | 0.0002 |
+
+- **γ = 2.0 gives false positives, so the default is 2.5.** At 2.0 the honest ring has 0.0212 (no churn) and 0.0221 (churn) false positives, twice the target; at 1.5 it is 0.14 to 0.18. At 2.5 it is 0.0040 and 0.0027, at 3.0 0.0010 and 0.0003. The forged leaf set is detected at 0.9969 and 0.9934 (2.0), 0.9860 and 0.9815 (2.5), 0.9751 and 0.9563 (3.0), so 2.5 is the largest factor that keeps the forged-set detection above 0.98. The 1.5 that Castro et al. report does not carry over to a leaf set of 24.
+
+As built in P4 (deviations from the plan above):
+
+- **Own address:** the `RootReceipt` is a message of `SecureRouting`, a `PastryAppl` at its own address (`SecureRoutingAddress`), not at the router's address: the router's deserializer reads every message of its address as a route message. The node factory installs `SecureRouting` when `pastry_secure_routing` is true (always in certified mode: `CertifiedSocketPastryNodeFactory.getNodeSigner` takes the key and certificate of the key store it passes to the TLS layer; the direct simulator signs with `SimulatedSigner`, keyed by `random_seed`).
+- **Wire:** `RouteMessage` version 2 adds the flags byte (bit 0 secure, bit 1 redundant copy; no router reads the second yet) after the target, and for a secure lookup the nonce and the originator handle. A message is written as version 2 whenever it carries a flag, whatever `pastry_protocol_router_routeMsgVersion` is (default still 1), so a hop that sends a secure lookup on keeps its flags and an ordinary message costs nothing more. The new `RootReceipt` (`ROOT_RECEIPT` of `SecureMessageType`) carries key, nonce, root handle, originator id, leaf set ids in ring order, time, credentials (the certificate) and signature; the signature covers all but the root's address, credentials and itself, and so binds the receipt to one originator and one lookup.
+- **Where the receipt is made:** in `StandardRouter.receiveRouteMessage` whenever the lookup is delivered to this node (its next hop is itself), before the application sees it; this includes a node that a malicious strategy makes pick itself, which is the hook of the harness's forging colluder (`SecureRouting.isEmittingReceipt`, `receiptLeafSetIds`). The receipt is signed on the processing thread (`PastryNode.process`) and sent from its callback on the selector thread. The budgets are two `TokenBucketMap`s: `pastry_secure_receipts_per_second` (50, burst 100) for the node, and `pastry_secure_receipts_per_peer_per_second` (5, burst 10) per previous hop; a lookup over either gets no receipt and fails its test by timeout (`SecureLookupRingTest`). The originator named in a routed message is the sender's claim and the receipt goes to its address, so a hop could name a victim: the per-hop bucket bounds this to 5 receipts of about 1.8 KB per second per hop.
+- **The test on the originator:** `RoutingFailureTest.check` looks at signature and certificate first (a receipt that does not verify is ignored, not a verdict, because everybody on the path knows the nonce), then the ring order and the root's membership of the leaf set, the key within the arc, the root closest, the density. The leaf set of a receipt runs from the counter-clockwise to the clockwise end and includes the root; for a ring smaller than the leaf set the whole ring is named once, starting at the node just counter-clockwise of the key, so that the spacing is one over the number of nodes. `IdSpaceMonitor.meanSpacing()` is the own leaf set's mean spacing, as planned. `PastryEndpoint.routeSecure(key, msg, hint)` returns a `CompletableFuture<LookupVerdict>`, and `SecureRouting.addListener` hears every verdict; `SecureLookup` on `Endpoint` stays P5. Pending lookups are bounded (`pastry_secure_max_pending_lookups`, 1024; the oldest fails).
+- **A byte order trap:** `Id.toByteArray()` and `Id.build(byte[])` use the least significant byte first, so the id as a `BigInteger` has to reverse them. The first version of `DensityTest` did not, and its tests (ids built the same wrong way round) passed; the ring test showed it (every receipt `MALFORMED`), and the test now builds ids that differ in the top word.
+- **Latency:** the 5 s default of `pastry_secure_receipt_timeout_millis` covers the whole lookup and its receipt. A lookup that is rerouted around a suspected next hop can take longer in the accelerated time of a direct test ring (11 s once), so the ring test allows 60 s. In the harness no honest lookup timed out.
+
 ### Test strategy
 
 The harness proves itself: with `f = 0`, delivery ratio and lookup success are 1.0 and convergence completes; with `Drop` at `f = 0.2`, lookup success is below a threshold that the analysis predicts (sanity, not a target). The baseline cells become the red tests of later phases, kept as `@Tag("adversary")` tests with thresholds that fail today.
@@ -321,7 +401,7 @@ As built in P1 (deviations from the plan above):
 
 ### 2b. Routing failure test: signed root receipt and density test
 
-Mechanism: a lookup with `SendOptions.secure()` carries a 64-bit random nonce. The node that delivers it as root (`StandardRouter.receiveRouteMessage`, `lsPos == 0`, `StandardRouter.java:236-240`) sends a `RootReceipt` directly to the originator: `(key, nonce, rootHandle, leafSetIds[≤ pastry_lSetSize], timestamp)` signed with the root's certificate key, plus the root's certificate (the originator is usually not a TLS peer of the root, so it cannot take the key from the TLS session). The originator checks: signature and certificate chain against the CA trust store (`CertifiedSocketPastryNodeFactory.trustStoreOf`); certificate CN equals the root's id; the key lies within the receipt's leaf-set range and the root is the closest id in it; **density**: the mean id spacing `μ_r` of the receipt's leaf set is compared with the originator's estimate `μ_l` of the global spacing (part 5 monitor, initially the mean spacing of its own leaf set); the test fails if `μ_r > γ · μ_l` (the set is too sparse: honest nodes were omitted) or `μ_r < μ_l / γ` (too dense: concentrated ids). Default `γ = 2.0`, tuned with the harness against false positives under churn. **Unsure:** the γ Castro et al. found best; I recall a value close to 1.5 for their setting, but the harness must decide. A missing receipt within `pastry_secure_receipt_timeout_millis` (default 5 000) also fails the test.
+Mechanism: a lookup with `SendOptions.secure()` carries a 64-bit random nonce. The node that delivers it as root (`StandardRouter.receiveRouteMessage`, `lsPos == 0`, `StandardRouter.java:236-240`) sends a `RootReceipt` directly to the originator: `(key, nonce, rootHandle, leafSetIds[≤ pastry_lSetSize], timestamp)` signed with the root's certificate key, plus the root's certificate (the originator is usually not a TLS peer of the root, so it cannot take the key from the TLS session). The originator checks: signature and certificate chain against the CA trust store (`CertifiedSocketPastryNodeFactory.trustStoreOf`); certificate CN equals the root's id; the key lies within the receipt's leaf-set range and the root is the closest id in it; **density**: the mean id spacing `μ_r` of the receipt's leaf set is compared with the originator's estimate `μ_l` of the global spacing (part 5 monitor, initially the mean spacing of its own leaf set); the test fails if `μ_r > γ · μ_l` (the set is too sparse: honest nodes were omitted) or `μ_r < μ_l / γ` (too dense: concentrated ids). Default `γ = 2.5` (planned 2.0; the harness showed 1.5 to 2.2 % false positives at 2.0, see "After P4"), tuned with the harness against false positives under churn. **Unsure:** the γ Castro et al. found best; I recall a value close to 1.5 for their setting, but the harness must decide. A missing receipt within `pastry_secure_receipt_timeout_millis` (default 5 000) also fails the test.
 
 On failure the originator retries with redundant routing (2d); the lookup result returned to the caller says which path produced it.
 
@@ -335,7 +415,7 @@ Wire: `RouteMessage` version 2 (`pastry/.../routing/RouteMessage.java:288-335` d
 
 API: `SendOptions.setSecure(boolean)` (local), and a new `rice.p2p.commonapi.SecureLookup` interface on `Endpoint` (see 2d) — existing `route()` calls are unchanged.
 
-Params: `pastry_secure_routing = true` in certified mode, `false` in plain mode; `pastry_secure_receipt_timeout_millis = 5000`; `pastry_secure_density_gamma = 2.0`; `pastry_secure_receipts_per_second = 50` and `pastry_secure_receipts_per_peer_per_second = 5` (signing is CPU: part 3f).
+Params: `pastry_secure_routing = true` in certified mode, `false` in plain mode; `pastry_secure_receipt_timeout_millis = 5000`; `pastry_secure_density_gamma = 2.5`; `pastry_secure_receipts_per_second = 50` and `pastry_secure_receipts_per_peer_per_second = 5` (signing is CPU: part 3f).
 
 Selector thread: verification of an RSA-2048 signature is cheap (tens of microseconds), signing costs about 1–2 ms (**unsure**: depends on the host; Phase 4 measures). Signing runs on the processing thread through `Endpoint.process` and comes back with `invoke()` (ARCHITECTURE.md "The processing thread"), bounded by the receipt budget so a lookup flood cannot fill the unbounded processor queue (`core/.../environment/processing/simple/SimpleProcessor.java:71`).
 
@@ -561,7 +641,7 @@ Each phase is independently mergeable (own branch/worktree, cherry-picked into `
 | **P1 Cheap routing** | 2a: `rtMax` 3 (certified), randomized near-best strategy, hysteresis, unsolicited-row rule, windowed RTT, SecureRandom-backed routing randomness | P0 | M |
 | **P2 Socket budgets** | 3a, 3b, 3c: prefix buckets, two pools with pinning, bounded handshake executor; `TokenBucket`/`PrefixKey` utilities; socket red tests R1, R2 | — (needs only unit/socket tests; after `q4-wb-runtime`) | M |
 | **P3 Peer budgets** | 3d, 3e, 3f: per-peer/prefix message buckets with read pausing, per-pass cap, receive budget with shares and deadlines, maintenance budgets; R3, R4, harness flood cells | P2 | L |
-| **P4 Failure test** | 2b: `NodeSigner` (real and simulated), `RootReceipt`, `RouteMessage` v2, density test, `IdSpaceMonitor` spacing estimate, receipt budget | P0, P3 (receipt budget) | L |
+| **P4 Failure test** | 2b: `NodeSigner` (real and simulated), `RootReceipt`, `RouteMessage` v2, density test, `IdSpaceMonitor` spacing estimate, receipt budget | P0, P3 (receipt budget) | L (built 2026-11-29) |
 | **P5 Constrained table + redundant routing** | 2c, 2d: constrained table and maintenance, `SecureRouter`, `SecureLookup` API | P4 | L |
 | **P6 Secure join + HMAC liveness** | Part 4: nonce, multi-bootstrap merge, root-closeness, density, own-id secure lookup; liveness key exchange and HMAC pongs | P5 (join uses `SecureLookup`), P1 (windowed RTT) | M–L |
 | **P7 Diversity and churn** | Part 5: `FailureDomainProvider` (cert extension + CA tool option, config, prefix), domain-aware selection, id-space anomaly flags, partition detection + healer wiring, availability history | P1 (selection), P4 (monitor), P6 (healing via secure join) | M |

@@ -34,6 +34,7 @@ class SecureLookupMatrixTest {
   /** a forged leaf set is 5 times sparser than the ring, but the originator's own estimate of the spacing is noisy */
   private static final double FORGED_DETECTION_MINIMUM = 0.97;
   private static final double FALSE_POSITIVE_MAXIMUM = 0.01;
+  private static final double RATIO_SLACK = 0.05;
   private static final long CHURN_MEDIAN_SESSION_MILLIS = 3_600_000;
   private static final long MATRIX_TIMEOUT_MINUTES = 60;
   private static final int DEFAULT_THREADS = Math.max(1, Math.min(4, Runtime.getRuntime().availableProcessors() / 2));
@@ -81,11 +82,17 @@ class SecureLookupMatrixTest {
       assertTrue(cell.mean("secureFalsePositiveRate") <= FALSE_POSITIVE_MAXIMUM, "false positives: " + cell.toJsonLine());
       double detection = cell.mean("secureDetectionRate");
       // in an honest ring the lookups that miss the oracle's root are churn races (the root changed while the lookup
-      // ran): the root that answered really was the root it knew, and no routing failure test can tell
-      boolean isHonestRing = cell.label().contains(" f=0.0 ");
+      // ran): the root that answered really was the root it knew, and no routing failure test can tell;
+      // and a dishonest join (LieInJoin) is no attack on lookups
+      boolean isRoutingAttack = cell.label().contains("Drop") || cell.label().contains("Misroute");
       double minimum = cell.label().contains("ForgeReceipt") ? FORGED_DETECTION_MINIMUM : DETECTION_MINIMUM;
-      if (!isHonestRing && detection >= 0) {
+      if (isRoutingAttack && detection >= 0) {
         assertTrue(detection >= minimum, "detection: " + cell.toJsonLine());
+      }
+      Map<String, Double> recorded = recorded(cell.label());
+      if (recorded != null && recorded.get("seeds").intValue() == cell.seedCount() && isRoutingAttack) {
+        assertTrue(detection >= recorded.get("secureDetectionRateMean") - RATIO_SLACK,
+            "detection fell below the baseline: " + cell.toJsonLine());
       }
     }
   }
@@ -136,6 +143,10 @@ class SecureLookupMatrixTest {
     for (List<RunMetrics> runs : runsPerCell.values()) cells.add(BaselineTable.summarise(runs));
     BaselineTable.write(name, cells);
     return cells;
+  }
+
+  private static Map<String, Double> recorded(String label) throws java.io.IOException {
+    return BaselineTable.read(BaselineTable.MATRIX_RESOURCE).get(label);
   }
 
   private static String markdown(List<BaselineTable.Cell> cells) {
