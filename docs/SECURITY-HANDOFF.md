@@ -2,7 +2,7 @@
 
 2026-11-29
 
-Every finding of the 2026-11-05 security review is fixed on `master` (merged from `java25-upgrade` with PR #1 on 2026-11-27): critical and high on 2026-11-05, medium and low on 2026-11-19. A second, resilience-focused analysis (2026-11-23: overlay attacks, denial of service, applications and trust) added waves A to D; waves A and B (apart from Glacier) and phases P0, P0b, P1, P2 and P3 of the secure design are fixed below. The plan for the rest: `docs/security/SECURE-DESIGN.md` (approved 2026-11-27), coverage of the team's attack taxonomy: `docs/security/ATTACK-COVERAGE.md`, overview for readers: the slide deck in `docs/presentation/`.
+Every finding of the 2026-11-05 security review is fixed on `master` (merged from `java25-upgrade` with PR #1 on 2026-11-27): critical and high on 2026-11-05, medium and low on 2026-11-19. A second, resilience-focused analysis (2026-11-23: overlay attacks, denial of service, applications and trust) added waves A to D; waves A and B and phases P0, P0b, P1, P2 and P3 of the secure design are fixed below. The plan for the rest: `docs/security/SECURE-DESIGN.md` (approved 2026-11-27), coverage of the team's attack taxonomy: `docs/security/ATTACK-COVERAGE.md`, overview for readers: the slide deck in `docs/presentation/`.
 
 ## Where things stand
 
@@ -85,6 +85,7 @@ Each fix has a test that fails on the code before it, reproducing the attack (fo
 | Past (wave B2): any node could answer another node's request; a node stored inserts for ids it is no replica of; replication acted on unsolicited responses; ExpiringPast's replica fetch skipped `checkInsert` | `b9412322`, `4a7ba122`, `78d1de77`, `7b5adbfe`, `08feb782`, `26ec901f`, `b93621ea` | A response completes only the request sent to that node (the app socket reports its peer); stores only as a replica; replication only for requested ids; fetched replicas checked |
 | Routing-table capture (P1): a full slot took any closer handle at once, an unsolicited route row put every handle, one forged low RTT stuck forever, fast-pinging colluders captured slots | `881e31a0`, `78d15239`, `c41ceb04`, `519ba78d`, `349b7099`, `c502f570`, `a79b3ab9` | Certified mode keeps 3 handles per slot and picks a random near-best next hop (SecureRandom); replacement needs a margin and tenure; proximity is the median of the last 8 fresh RTTs; unsolicited rows put only their sender and fill holes; PNS measures each candidate and stops after 128 rows. Numbers: `docs/security/SECURE-DESIGN.md` |
 | PeerReview, file transfer and the output buffers created world-readable files; failed socket opens and throwing receivers could flood the log | `263543b8`, `19f6d805`, `b07c4230` | Owner-only files and directories; at most 10 lines per kind per minute, then a summary |
+| Glacier (wave B): any node could answer another node's request (ids from a counter); fragments with ids outside `numFragments` were stored and fetched; owner keys of any size or exponent and expirations any distance ahead were accepted | `67c04422`, `091c6091`, `4263e261`, `f546b9d5`, `006f3391`, `dc8a2b33` | Random 64-bit request ids; a response must have a type the request is answered with and, for a request sent to a node, come from that node (`glacier.unbound-response` in the security log); fragment ids checked on store and fetch; RSA owner keys 2048 to 4096 bits with an odd exponent; expiry beyond `p2p_glacier_maxExpirationAhead` (5 years) rejected. Wire: Glacier message format version 1 (long ids), version 0 refused |
 
 ## Open security findings
 
@@ -95,7 +96,7 @@ None from the review. Known remaining limits (by design or not worth the change 
 - **On-path liveness spoofing:** the PING nonce only stops off-path senders; an on-path observer can still echo a ping.
 - **Plain mode** trusts join answers and unauthenticated senders; use certified mode on untrusted networks.
 - **Routing and joins under a colluding minority:** routing-table slots go to the lowest RTT, one bootstrap answer is trusted, routes are single-path, mutable Past lookups trust one answer, there is no revocation. Planned in `docs/security/SECURE-DESIGN.md` (phases P0 to P9) and waves C and D; privacy and metadata are wave E.
-- **Glacier response binding and limits:** Glacier requests are matched by a counter and the responder is not checked (B2); fragment ids ≥ `numFragments` are not rejected on store (B8); owner keys have no size or exponent bound and no expiry cap (B6). Past is done; Glacier's futures migration, its prerequisite, is merged.
+- **Glacier response binding over real connections:** `GlacierResponseBindingTest` checks the binding at dispatcher level with fakes; a socket-ring test of the previous-hop check is still open, as for Past in certified rings.
 - **Past response binding in certified rings:** covered by tests in plain socket rings only; a certified-ring test is still open. Past answers go to the source a message names (reflection).
 
 ## Watch items and known limits
@@ -122,7 +123,7 @@ None from the review. Known remaining limits (by design or not worth the change 
 - [x] Secure design approved; P0b (SBOM, scan profile, jqwik), P2 (socket budgets), P3 (peer budgets)
 - [x] Wave B for Past (response binding, replica checks)
 - [x] Secure design P0 (adversarial harness, baseline in `rice.pastry.adversary`)
-- [ ] Wave B for Glacier (response binding, fragment ids, key limits)
+- [x] Wave B for Glacier (response binding, fragment ids, key limits, 2026-11-29)
 - [x] Secure design P1 (hardened routing, 2026-11-29)
 - [ ] Secure design P4 to P9
 - [ ] Wave E (privacy and metadata)
