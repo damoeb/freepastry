@@ -39,10 +39,13 @@ package rice.p2p.glacier.v2;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyPair;
+import java.math.BigInteger;
 import java.security.PublicKey;
+import java.security.interfaces.RSAPublicKey;
 import java.util.Arrays;
 
 import org.slf4j.Logger;
+import org.slf4j.event.Level;
 import rice.environment.Environment;
 import rice.p2p.commonapi.Endpoint;
 import rice.p2p.commonapi.Id;
@@ -70,7 +73,9 @@ import rice.p2p.util.rawserialization.SimpleOutputBuffer;
  * version, the object hash, the fragment hashes, the expiration, {@code K} and {@code N}.
  *
  * <p>A manifest is accepted only if the id derives from its key and name and the signature verifies under
- * that key. Fragment squatting needs an id derived from the squatter's key, which is a different id, and
+ * that key. The key must be an RSA key of 2048 to 4096 bits with an odd public exponent of at most 64 bits, and the
+ * expiration at most {@code p2p_glacier_maxExpirationAhead} milliseconds ahead of the verifier's clock (rejected, not
+ * clamped: a clamped manifest would no longer match its signature). Fragment squatting needs an id derived from the squatter's key, which is a different id, and
  * extending the lifetime needs a new signature, which only the owner can make.
  */
 public class GlacierDefaultPolicy implements GlacierPolicy {
@@ -81,10 +86,23 @@ public class GlacierDefaultPolicy implements GlacierPolicy {
   /** Separates the signed manifest from other signed data. */
   private static final byte[] SIGNATURE_DOMAIN = "FreePastry Glacier manifest v1".getBytes(StandardCharsets.UTF_8);
 
+  /** The smallest RSA modulus an owner key may have, in bits. */
+  static final int MIN_OWNER_KEY_BITS = 2048;
+
+  /** The largest RSA modulus an owner key may have, in bits: verifying under a larger key costs the verifier more than the owner. */
+  static final int MAX_OWNER_KEY_BITS = 4096;
+
+  /** The largest public exponent an owner key may have, in bits (the usual exponent is 65537). */
+  static final int MAX_OWNER_EXPONENT_BITS = 64;
+
+  private static final BigInteger MIN_OWNER_EXPONENT = BigInteger.valueOf(3);
+
   private final ErasureCodec codec;
   private final KeyPair owner;
   private final byte[] encodedOwnerKey;
   private final IdFactory factory;
+  private final Environment environment;
+  private final long maxExpirationAheadMillis;
   private final Logger logger;
 
   /**
@@ -97,6 +115,8 @@ public class GlacierDefaultPolicy implements GlacierPolicy {
     this.owner = owner;
     this.encodedOwnerKey = SecurityUtils.encodePublicKey(owner.getPublic());
     this.factory = factory;
+    this.environment = env;
+    this.maxExpirationAheadMillis = env.getParameters().getLong("p2p_glacier_maxExpirationAhead");
     logger = env.getLogManager().getLogger(GlacierDefaultPolicy.class, instance);
   }
 
@@ -120,13 +140,37 @@ public class GlacierDefaultPolicy implements GlacierPolicy {
       return false;
     }
 
+    if (manifest.getExpiration() > environment.getTimeSource().currentTimeMillis() + maxExpirationAheadMillis) {
+      environment.getLogRateLimiter().at(logger, Level.WARN, "glacier.manifest-expiration-too-far")
+          .log("Manifest for {} expires {} ms ahead, more than the {} ms allowed", key, manifest.getExpiration() - environment.getTimeSource().currentTimeMillis(), maxExpirationAheadMillis);
+      return false;
+    }
+
     try {
       PublicKey ownerKey = SecurityUtils.decodePublicKey(manifest.getOwnerKey());
+      if (!isAcceptableOwnerKey(ownerKey)) {
+        environment.getLogRateLimiter().at(logger, Level.WARN, "glacier.manifest-owner-key-unusual")
+            .log("Manifest for {} carries an owner key that is not an RSA key of {} to {} bits with a usual exponent", key, MIN_OWNER_KEY_BITS, MAX_OWNER_KEY_BITS);
+        return false;
+      }
       return SecurityUtils.verify(signedBytes(key, manifest), signature, ownerKey);
     } catch (SecurityException e) {
       logger.warn("Cannot verify the manifest for {}: {}", key, e.toString());
       return false;
     }
+  }
+
+  /**
+   * @return whether the key is an RSA key with a modulus of {@value #MIN_OWNER_KEY_BITS} to {@value #MAX_OWNER_KEY_BITS}
+   *     bits and an odd public exponent of at least 3 and at most {@value #MAX_OWNER_EXPONENT_BITS} bits
+   */
+  static boolean isAcceptableOwnerKey(PublicKey key) {
+    if (!(key instanceof RSAPublicKey rsaKey))
+      return false;
+    int modulusBits = rsaKey.getModulus().bitLength();
+    BigInteger exponent = rsaKey.getPublicExponent();
+    return modulusBits >= MIN_OWNER_KEY_BITS && modulusBits <= MAX_OWNER_KEY_BITS
+        && exponent.compareTo(MIN_OWNER_EXPONENT) >= 0 && exponent.testBit(0) && exponent.bitLength() <= MAX_OWNER_EXPONENT_BITS;
   }
 
   /**

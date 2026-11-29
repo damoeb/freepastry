@@ -3,9 +3,13 @@ package rice.p2p.glacier.v2;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.math.BigInteger;
+import java.security.KeyFactory;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.security.NoSuchAlgorithmException;
+import java.security.PublicKey;
+import java.security.spec.RSAPublicKeySpec;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -113,5 +117,19 @@ class GlacierOwnerBoundsTest {
     Manifest[] manifests = owner.createManifests(key, content, fragments, now() + HOUR_MILLIS);
 
     assertTrue(verifier.checkSignature(manifests[0], key));
+  }
+
+  private static PublicKey keyWithExponent(long exponent) throws Exception {
+    BigInteger modulus = BigInteger.ONE.shiftLeft(2100).add(BigInteger.valueOf(12345));
+    return KeyFactory.getInstance("RSA").generatePublic(new RSAPublicKeySpec(modulus, BigInteger.valueOf(exponent)));
+  }
+
+  @Test
+  @DisplayName("a public exponent that is even or very large is not acceptable, the usual 65537 and 3 are")
+  void judgesTheExponent() throws Exception {
+    assertTrue(GlacierDefaultPolicy.isAcceptableOwnerKey(keyWithExponent(65537)));
+    assertTrue(GlacierDefaultPolicy.isAcceptableOwnerKey(keyWithExponent(3)));
+    assertFalse(GlacierDefaultPolicy.isAcceptableOwnerKey(keyWithExponent(4)));
+    assertFalse(GlacierDefaultPolicy.isAcceptableOwnerKey(keyWithExponent(Long.MAX_VALUE - 1)));
   }
 }
