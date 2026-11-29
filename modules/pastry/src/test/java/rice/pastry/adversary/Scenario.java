@@ -38,7 +38,9 @@ public record Scenario(
     long lookupDeadlineMillis,
     long recoveryBucketMillis,
     boolean isByteEstimateEnabled,
-    Routing routing) {
+    Routing routing,
+    boolean hasSecureLookups,
+    double densityGamma) {
 
   /** How the nodes route: as a certified node (the default, hardened, design 2a), or as a plain-mode node. */
   public enum Routing {
@@ -93,7 +95,8 @@ public record Scenario(
   /** Identifies the cell of the matrix, without the seed. */
   public String cellLabel() {
     return "N=" + nodeCount + " f=" + maliciousFraction + " " + behaviourLabel() + " " + placement + " churn="
-        + churnLabel() + (hasDomainOutageAtAttackStart ? " outage" : "") + (routing == Routing.PLAIN ? " routing=plain" : "");
+        + churnLabel() + (hasDomainOutageAtAttackStart ? " outage" : "") + (routing == Routing.PLAIN ? " routing=plain" : "")
+        + (hasSecureLookups ? " secure" : "") + (densityGamma > 0 ? " gamma=" + densityGamma : "");
   }
 
   /** Mutable builder with the defaults of the baseline matrix. */
@@ -117,6 +120,8 @@ public record Scenario(
     private long recoveryBucketMillis = 30_000;
     private boolean isByteEstimateEnabled;
     private Routing routing = Routing.CERTIFIED;
+    private boolean hasSecureLookups;
+    private double densityGamma;
 
     Builder() {}
 
@@ -140,6 +145,8 @@ public record Scenario(
       recoveryBucketMillis = scenario.recoveryBucketMillis;
       isByteEstimateEnabled = scenario.isByteEstimateEnabled;
       routing = scenario.routing;
+      hasSecureLookups = scenario.hasSecureLookups;
+      densityGamma = scenario.densityGamma;
     }
 
     public Builder seed(long value) {
@@ -244,12 +251,24 @@ public record Scenario(
       return this;
     }
 
+    /** The workload's lookups are secure lookups (design 2b): the originator checks the root's signed receipt. */
+    public Builder secureLookups(boolean value) {
+      hasSecureLookups = value;
+      return this;
+    }
+
+    /** {@code pastry_secure_density_gamma} for this run; 0, the default, keeps the value of the parameter file. */
+    public Builder densityGamma(double value) {
+      densityGamma = value;
+      return this;
+    }
+
     public Scenario build() {
       int lateJoins = lateJoinCount >= 0 ? lateJoinCount : Math.max(5, nodeCount / 20);
       return new Scenario(seed, nodeCount, maliciousFraction, placement, behaviours, churn, domainCount,
           domainRadiusFraction, hasDomainOutageAtAttackStart, lookupsPerSecond, lateJoins, joinIntervalMillis,
           stabiliseMillis, preAttackWindowMillis, attackWindowMillis, lookupDeadlineMillis, recoveryBucketMillis,
-          isByteEstimateEnabled, routing);
+          isByteEstimateEnabled, routing, hasSecureLookups, densityGamma);
     }
   }
 }

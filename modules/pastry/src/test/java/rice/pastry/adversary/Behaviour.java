@@ -101,6 +101,18 @@ public sealed interface Behaviour {
     }
   }
 
+  /**
+   * A colluder that a lookup is delivered to as the root signs a receipt for itself whose leaf set holds colluders
+   * only, the ones around it, to pass the signature and closeness checks of the failure test. Only meaningful with
+   * secure lookups and {@link Misroute}.
+   */
+  record ForgeReceipt() implements Behaviour {
+    @Override
+    public String label() {
+      return "ForgeReceipt";
+    }
+  }
+
   /** Behave honestly for maintenance (joins): the dropping and misrouting apply to application traffic only. */
   record Selective() implements Behaviour {
     @Override

@@ -26,6 +26,7 @@ import rice.pastry.PastryNode;
 import rice.pastry.PastryNodeListener;
 import rice.pastry.direct.DirectNodeHandle;
 import rice.pastry.direct.GenericSimulatorListener;
+import rice.pastry.secure.LookupVerdict;
 import rice.pastry.standard.RandomNodeIdFactory;
 import rice.selector.SelectorLoop;
 import rice.selector.TimerTask;
@@ -98,7 +99,7 @@ public final class AdversarialRing implements Colluders, HarnessApplication.List
 
   private AdversarialRing(Scenario scenario) {
     this.scenario = scenario;
-    this.environment = simulatorEnvironment(scenario.seed(), scenario.routing());
+    this.environment = simulatorEnvironment(scenario);
     this.random = new SimpleRandomSource(scenario.seed() ^ HARNESS_SEED_SALT, environment.getLogManager(), "harness");
     this.leafSetHalf = environment.getParameters().getInt("pastry_lSetSize") / 2;
     this.domains = new FailureDomains(scenario.domainCount(),
@@ -115,13 +116,17 @@ public final class AdversarialRing implements Colluders, HarnessApplication.List
    * A direct environment as {@link Environment#directEnvironment(int)}, with a fixed start time and seed, and the
    * routing parameters of certified mode unless the scenario asks for plain mode.
    */
-  private static Environment simulatorEnvironment(long seed, Scenario.Routing routing) {
+  private static Environment simulatorEnvironment(Scenario scenario) {
+    long seed = scenario.seed();
+    Scenario.Routing routing = scenario.routing();
     Parameters parameters = new SimpleParameters(Environment.defaultParamFileArray, null);
     parameters.setString("random_seed", Long.toString(seed));
     if (routing == Scenario.Routing.CERTIFIED) {
       parameters.setInt("pastry_rtMax", parameters.getInt("pastry_rtMax_certified"));
       parameters.setBoolean("pastry_routing_hardened", true);
     }
+    parameters.setBoolean("pastry_secure_routing", scenario.hasSecureLookups());
+    if (scenario.densityGamma() > 0) parameters.setDouble("pastry_secure_density_gamma", scenario.densityGamma());
     parameters.setLong("direct_simulator_start_time", SIMULATED_START_MILLIS);
     DirectTimeSource timeSource = new DirectTimeSource(parameters);
     LogManager logManager = Environment.generateDefaultLogManager();
@@ -386,6 +391,10 @@ public final class AdversarialRing implements Colluders, HarnessApplication.List
     boolean isDelivered;
     long answeredAtMillis = -1;
     boolean isAnsweredCorrectly;
+    /** the oracle's root of the key was malicious when the lookup started */
+    boolean isRootMalicious;
+    /** the routing failure test of a secure lookup, once it has decided */
+    @Nullable LookupVerdict verdict;
 
     Lookup(Id key, boolean isPreAttack, long sentAtMillis) {
       this.key = key;
@@ -394,13 +403,27 @@ public final class AdversarialRing implements Colluders, HarnessApplication.List
     }
   }
 
+  @SuppressWarnings("FutureReturnValueIgnored") // the callback records the verdict
   private void startLookup() {
     Oracle.Member origin = randomMember(true, true);
     if (origin == null || origin.application == null) return;
     long nowMillis = now();
     Lookup lookup = new Lookup(RingIds.randomId(random), nowMillis < attackStartMillis, nowMillis);
+    Oracle.Member trueRoot = oracle.root(lookup.key);
+    lookup.isRootMalicious = trueRoot != null && trueRoot.isMalicious;
     lookups.add(lookup);
-    origin.application.lookup(lookups.size() - 1, lookup.key);
+    long lookupId = lookups.size() - 1L;
+    if (scenario.hasSecureLookups()) {
+      origin.application.secureLookup(lookupId, lookup.key).whenComplete((verdict, failure) -> {
+        if (failure != null) {
+          result.completeExceptionally(failure);
+        } else {
+          lookup.verdict = verdict;
+        }
+      });
+    } else {
+      origin.application.lookup(lookupId, lookup.key);
+    }
   }
 
   @Override
@@ -518,7 +541,27 @@ public final class AdversarialRing implements Colluders, HarnessApplication.List
     long sent = 0;
     long delivered = 0;
     long answered = 0;
+    long secureFailed = 0;
+    long secureDetected = 0;
+    long secureCorrect = 0;
+    long secureFalseAlarms = 0;
+    java.util.Map<String, Integer> falseAlarmCauses = new java.util.TreeMap<>();
     for (Lookup lookup : lookups) {
+      if (!lookup.isPreAttack && scenario.hasSecureLookups()) {
+        boolean hasTestPassed = lookup.verdict != null && lookup.verdict.isPassed();
+        if (lookup.isAnsweredCorrectly && lookup.isRootMalicious) {
+          // a malicious root that answers is no honest lookup, and no failure either: its receipt is its own to forge
+        } else if (lookup.isAnsweredCorrectly) {
+          secureCorrect++;
+          if (!hasTestPassed) {
+            secureFalseAlarms++;
+            falseAlarmCauses.merge(lookup.verdict == null ? "PENDING" : lookup.verdict.outcome().name(), 1, Integer::sum);
+          }
+        } else {
+          secureFailed++;
+          if (!hasTestPassed) secureDetected++;
+        }
+      }
       if (lookup.isPreAttack) {
         preSent++;
         if (lookup.isDelivered) preDelivered++;
@@ -550,7 +593,29 @@ public final class AdversarialRing implements Colluders, HarnessApplication.List
         Metrics.ratio(convergenceMillis.size(), lateJoinersCounted), Metrics.mean(convergenceMillis), convergenceMax,
         recoveryMillis(preDeliveryRatio), Metrics.ratio(honestMessages, sent),
         scenario.isByteEstimateEnabled() ? Metrics.ratio(honestBytes, sent) : -1,
-        Metrics.ratio(honestMessages, maliciousMessages), droppedMessages, misroutedMessages, notReadyAtAttackStart));
+        Metrics.ratio(honestMessages, maliciousMessages), droppedMessages, misroutedMessages, notReadyAtAttackStart,
+        scenario.hasSecureLookups() ? sent : 0, Metrics.ratio(secureDetected, secureFailed),
+        scenario.hasSecureLookups() ? Metrics.ratio(secureFalseAlarms, secureCorrect) : -1,
+        secureFailed - secureDetected, causes(falseAlarmCauses), secureReceiptCount(true), secureReceiptCount(false)));
+  }
+
+  private static String causes(java.util.Map<String, Integer> causes) {
+    StringBuilder text = new StringBuilder();
+    for (java.util.Map.Entry<String, Integer> cause : causes.entrySet()) {
+      if (text.length() > 0) text.append(';');
+      text.append(cause.getKey()).append('=').append(cause.getValue());
+    }
+    return text.toString();
+  }
+
+  /** The receipts all nodes ever created did not send (over budget), or received and ignored. */
+  private long secureReceiptCount(boolean isRefused) {
+    long count = 0;
+    for (Oracle.Member member : oracle.everCreated()) {
+      rice.pastry.secure.SecureRouting secureRouting = member.node.getSecureRouting();
+      if (secureRouting != null) count += isRefused ? secureRouting.refusedReceiptCount() : secureRouting.ignoredReceiptCount();
+    }
+    return count;
   }
 
   private List<Oracle.Member> allLateJoiners() {

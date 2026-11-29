@@ -32,6 +32,16 @@ import java.util.Locale;
  * @param droppedMessages routed messages dropped by malicious nodes
  * @param misroutedMessages routed messages misrouted by malicious nodes
  * @param notReadyAtAttackStart nodes of the initial ring that were not ready at the attack start
+ * @param secureLookupsSent secure lookups sent by honest nodes in the attack window, 0 if the workload is not secure
+ * @param secureDetectionRate of the secure lookups that were not answered with the oracle's root, the fraction whose
+ *     routing failure test did not pass; -1 if none failed or the workload is not secure
+ * @param secureFalsePositiveRate of the secure lookups that were answered with the oracle's root, the fraction whose
+ *     test did not pass; -1 if the workload is not secure
+ * @param secureUndetected secure lookups that were not answered with the oracle's root and whose test passed
+ * @param secureFalseAlarmCauses the outcomes of the tests that flagged a lookup that reached the oracle's root, as
+ *     {@code OUTCOME=count;...}
+ * @param secureRefusedReceipts receipts the nodes did not send because they were over their receipt budget
+ * @param secureIgnoredReceipts receipts that did not verify or answered no lookup
  */
 public record RunMetrics(
     Scenario scenario,
@@ -55,7 +65,14 @@ public record RunMetrics(
     double amplification,
     long droppedMessages,
     long misroutedMessages,
-    int notReadyAtAttackStart) {
+    int notReadyAtAttackStart,
+    long secureLookupsSent,
+    double secureDetectionRate,
+    double secureFalsePositiveRate,
+    long secureUndetected,
+    String secureFalseAlarmCauses,
+    long secureRefusedReceipts,
+    long secureIgnoredReceipts) {
 
   /** One JSON object on one line; fixed formatting, so equal runs give byte-identical lines. */
   public String toJsonLine() {
@@ -90,7 +107,14 @@ public record RunMetrics(
         + number("amplification", amplification) + ","
         + "\"droppedMessages\":" + droppedMessages + ","
         + "\"misroutedMessages\":" + misroutedMessages + ","
-        + "\"notReadyAtAttackStart\":" + notReadyAtAttackStart
+        + "\"notReadyAtAttackStart\":" + notReadyAtAttackStart + ","
+        + "\"secureLookupsSent\":" + secureLookupsSent + ","
+        + number("secureDetectionRate", secureDetectionRate) + ","
+        + number("secureFalsePositiveRate", secureFalsePositiveRate) + ","
+        + "\"secureUndetected\":" + secureUndetected + ","
+        + text("secureFalseAlarmCauses", secureFalseAlarmCauses) + ","
+        + "\"secureRefusedReceipts\":" + secureRefusedReceipts + ","
+        + "\"secureIgnoredReceipts\":" + secureIgnoredReceipts
         + "}";
   }
 

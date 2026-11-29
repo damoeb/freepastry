@@ -1,15 +1,17 @@
 package rice.pastry.adversary;
 
 import java.io.IOException;
+import java.util.concurrent.CompletableFuture;
 
 import rice.p2p.commonapi.Application;
-import rice.p2p.commonapi.Endpoint;
 import rice.p2p.commonapi.Id;
 import rice.p2p.commonapi.Message;
 import rice.p2p.commonapi.NodeHandle;
 import rice.p2p.commonapi.RouteMessage;
 import rice.p2p.commonapi.rawserialization.OutputBuffer;
 import rice.p2p.commonapi.rawserialization.RawMessage;
+import rice.pastry.commonapi.PastryEndpoint;
+import rice.pastry.secure.LookupVerdict;
 
 /**
  * The workload application on every node: a lookup is a request routed to the key; the node it is delivered to
@@ -28,14 +30,14 @@ final class HarnessApplication implements Application {
     void lookupAnswered(long lookupId, rice.pastry.Id claimedRoot);
   }
 
-  private final Endpoint endpoint;
+  private final PastryEndpoint endpoint;
   private final Oracle.Member member;
   private final Listener listener;
 
   HarnessApplication(Oracle.Member member, Listener listener) {
     this.member = member;
     this.listener = listener;
-    endpoint = member.node.buildEndpoint(this, INSTANCE);
+    endpoint = (PastryEndpoint) member.node.buildEndpoint(this, INSTANCE);
     endpoint.setDeserializer((buf, type, priority, sender) -> {
       // the direct simulator passes message objects, it never deserializes
       throw new IOException("unexpected message type " + type);
@@ -45,6 +47,11 @@ final class HarnessApplication implements Application {
 
   void lookup(long lookupId, rice.pastry.Id key) {
     endpoint.route(key, new LookupRequest(lookupId, endpoint.getLocalNodeHandle()), null);
+  }
+
+  /** A secure lookup (design 2b); the future holds the verdict of its routing failure test. */
+  CompletableFuture<LookupVerdict> secureLookup(long lookupId, rice.pastry.Id key) {
+    return endpoint.routeSecure(key, new LookupRequest(lookupId, endpoint.getLocalNodeHandle()), null);
   }
 
   @Override

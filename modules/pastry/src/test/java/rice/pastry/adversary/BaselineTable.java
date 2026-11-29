@@ -48,6 +48,9 @@ public final class BaselineTable {
     SUMMARISED.put("recoveryMillis", metrics -> metrics.recoveryMillis());
     SUMMARISED.put("honestMessagesPerLookup", RunMetrics::honestMessagesPerLookup);
     SUMMARISED.put("amplification", RunMetrics::amplification);
+    SUMMARISED.put("secureDetectionRate", RunMetrics::secureDetectionRate);
+    SUMMARISED.put("secureFalsePositiveRate", RunMetrics::secureFalsePositiveRate);
+    SUMMARISED.put("secureUndetected", metrics -> metrics.secureLookupsSent() == 0 ? -1 : metrics.secureUndetected());
   }
 
   private BaselineTable() {}

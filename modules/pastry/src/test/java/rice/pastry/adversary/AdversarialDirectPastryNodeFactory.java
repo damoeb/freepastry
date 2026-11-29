@@ -17,6 +17,8 @@ import rice.pastry.leafset.LeafSetProtocol;
 import rice.pastry.routing.RouteSetProtocol;
 import rice.pastry.routing.RouterStrategy;
 import rice.pastry.routing.RoutingTable;
+import rice.pastry.secure.NodeSigner;
+import rice.pastry.secure.SecureRouting;
 
 /**
  * The direct node factory of the harness: a malicious node gets its behaviours through the factory seams (router
@@ -59,6 +61,15 @@ final class AdversarialDirectPastryNodeFactory extends DirectPastryNodeFactory {
 
   @Nullable PoisoningLeafSetProtocol leafSetPoisoner(Id id) {
     return leafSetPoisoners.get(id);
+  }
+
+  @Override
+  protected SecureRouting getSecureRouting(PastryNode pn, NodeSigner signer) {
+    if (isNextNodeMalicious) {
+      return new MaliciousSecureRouting(pn, signer, getRoutingRandomSource(pn),
+          SecureRouting.Config.fromParameters(pn.getEnvironment().getParameters()), colluders);
+    }
+    return super.getSecureRouting(pn, signer);
   }
 
   @Override

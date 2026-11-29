@@ -81,6 +81,47 @@ class AdversarialRingSmokeTest {
     assertNotWorseThanBaseline(metrics);
   }
 
+  @Test
+  @DisplayName("P4: secure lookups in an honest ring pass the routing failure test, with no false positive")
+  void secureLookupsInHonestRing() throws Exception {
+    RunMetrics metrics = AdversarialRing.run(smokeCell().secureLookups(true).build());
+    BaselineTable.appendRun("smoke", metrics);
+
+    assertEquals(1.0, metrics.lookupSuccess(), metrics.toJsonLine());
+    assertTrue(metrics.secureLookupsSent() > 0, metrics.toJsonLine());
+    assertTrue(metrics.secureFalsePositiveRate() <= 0.01, metrics.toJsonLine());
+    assertNotWorseThanBaseline(metrics);
+  }
+
+  @Test
+  @DisplayName("P4: with f = 0.2 dropping nodes, the routing failure test detects at least 99 % of the failed secure lookups")
+  void routingFailureTestDetectsDroppedLookups() throws Exception {
+    RunMetrics metrics = AdversarialRing.run(smokeCell().maliciousFraction(0.2).behaviours(new Behaviour.Drop())
+        .secureLookups(true).build());
+    BaselineTable.appendRun("smoke", metrics);
+
+    // the lookups still fail (redundant routing on failure is P5); what changes is that the originator knows
+    assertTrue(metrics.lookupSuccess() < 0.9, "the attack still succeeds: " + metrics.toJsonLine());
+    assertTrue(metrics.secureDetectionRate() >= 0.99, metrics.toJsonLine());
+    assertTrue(metrics.secureFalsePositiveRate() <= 0.01, metrics.toJsonLine());
+    assertNotWorseThanBaseline(metrics);
+  }
+
+  @Test
+  @DisplayName("P4: a colluder that claims the root with a leaf set of colluders fails the density test")
+  void colluderRootWithColluderLeafSetFailsDensityTest() throws Exception {
+    RunMetrics metrics = AdversarialRing.run(smokeCell().maliciousFraction(0.2)
+        .behaviours(new Behaviour.Misroute(), new Behaviour.ForgeReceipt()).secureLookups(true).build());
+    BaselineTable.appendRun("smoke", metrics);
+
+    assertTrue(metrics.lookupSuccess() < 0.9, "the attack succeeds without the test: " + metrics.toJsonLine());
+    // a forged leaf set is 5 times sparser than the ring, but the originator's own estimate of the spacing is noisy:
+    // seed 1 detects 0.91, the mean of 5 seeds 0.986 (SecureLookupMatrixTest asserts 0.97 on the mean)
+    assertTrue(metrics.secureDetectionRate() >= 0.85, metrics.toJsonLine());
+    assertTrue(metrics.secureFalsePositiveRate() <= 0.01, metrics.toJsonLine());
+    assertNotWorseThanBaseline(metrics);
+  }
+
   /** The higher-is-better ratios must not fall below the recorded run by more than {@link #RATIO_SLACK}. */
   private static void assertNotWorseThanBaseline(RunMetrics metrics) throws Exception {
     Map<String, Map<String, Double>> baseline = BaselineTable.read(BaselineTable.SMOKE_RESOURCE);
