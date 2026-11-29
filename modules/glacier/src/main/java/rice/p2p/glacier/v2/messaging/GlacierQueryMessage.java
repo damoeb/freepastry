@@ -55,7 +55,7 @@ import rice.p2p.util.rawserialization.WireLengths;
 public final class GlacierQueryMessage extends GlacierMessage {
   private final FragmentKey keys[];
 
-  public GlacierQueryMessage(int uid, FragmentKey keys[], NodeHandle source, Id dest, char tag) {
+  public GlacierQueryMessage(long uid, FragmentKey keys[], NodeHandle source, Id dest, char tag) {
     super(uid, source, dest, false, tag);
 
     this.keys = keys;
@@ -82,7 +82,7 @@ public final class GlacierQueryMessage extends GlacierMessage {
 
   @Override
   public void serialize(OutputBuffer buf) throws IOException {
-    buf.writeByte((byte)0); // version
+    buf.writeByte((byte)1); // version
     super.serialize(buf);
     buf.writeInt(keys.length);
     for (FragmentKey key : keys) {
@@ -93,7 +93,7 @@ public final class GlacierQueryMessage extends GlacierMessage {
   public static GlacierQueryMessage build(InputBuffer buf, Endpoint endpoint) throws IOException {
     byte version = buf.readByte();
     switch(version) {
-      case 0:
+      case 1:
         return new GlacierQueryMessage(buf, endpoint);
       default:
         throw new IOException("Unknown Version: "+version);

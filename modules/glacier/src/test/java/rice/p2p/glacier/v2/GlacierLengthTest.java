@@ -40,8 +40,8 @@ class GlacierLengthTest {
   /** The version, then the fields every GlacierMessage starts with. */
   private static SimpleOutputBuffer message() throws IOException {
     SimpleOutputBuffer out = new SimpleOutputBuffer();
-    out.writeByte((byte) 0); // version
-    out.writeInt(0); // message id
+    out.writeByte((byte) 1); // version
+    out.writeLong(0); // message id
     out.writeChar('a'); // tag
     out.writeBoolean(false); // is response
     out.writeShort((short) 0); // the destination's id type

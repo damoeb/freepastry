@@ -47,7 +47,7 @@ import rice.p2p.commonapi.rawserialization.OutputBuffer;
 public final class GlacierRefreshProbeMessage extends GlacierMessage {
   private final Id requestedId;
 
-  public GlacierRefreshProbeMessage(int uid, Id requestedId, NodeHandle source, Id dest, char tag) {
+  public GlacierRefreshProbeMessage(long uid, Id requestedId, NodeHandle source, Id dest, char tag) {
     super(uid, source, dest, false, tag);
 
     this.requestedId = requestedId;
@@ -70,7 +70,7 @@ public final class GlacierRefreshProbeMessage extends GlacierMessage {
 
   @Override
   public void serialize(OutputBuffer buf) throws IOException {
-    buf.writeByte((byte)0); // version
+    buf.writeByte((byte)1); // version
     super.serialize(buf);
     buf.writeShort(requestedId.getType());
     requestedId.serialize(buf);
@@ -79,7 +79,7 @@ public final class GlacierRefreshProbeMessage extends GlacierMessage {
   public static GlacierRefreshProbeMessage build(InputBuffer buf, Endpoint endpoint) throws IOException {
     byte version = buf.readByte();
     switch(version) {
-      case 0:
+      case 1:
         return new GlacierRefreshProbeMessage(buf, endpoint);
       default:
         throw new IOException("Unknown Version: "+version);

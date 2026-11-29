@@ -43,23 +43,37 @@ import rice.p2p.commonapi.NodeHandle;
 import rice.p2p.glacier.v2.messaging.GlacierMessage;
 
 /**
- * Sends Glacier's messages, and counts them for the statistics.
+ * Sends Glacier's messages, and counts them for the statistics. A request is noted with the registry of the
+ * continuations, which then lets only a fitting response from the right node answer it.
  */
 final class GlacierMessageSender {
   private final Endpoint endpoint;
   private final GlacierStatisticsCollector statisticsCollector;
+  // null if the sender serves nobody that waits for responses
+  private final GlacierContinuationRegistry continuations;
   private final Logger logger;
 
   GlacierMessageSender(Endpoint endpoint, GlacierStatisticsCollector statisticsCollector, Logger logger) {
+    this(endpoint, statisticsCollector, null, logger);
+  }
+
+  GlacierMessageSender(Endpoint endpoint, GlacierStatisticsCollector statisticsCollector, GlacierContinuationRegistry continuations, Logger logger) {
     this.endpoint = endpoint;
     this.statisticsCollector = statisticsCollector;
+    this.continuations = continuations;
     this.logger = logger;
   }
 
+  /**
+   * @param hint the node to send the message to directly, which alone may answer a request, or null to route the
+   *     message to the id, where any node on the route may answer
+   */
   void sendMessage(Id id, GlacierMessage message, NodeHandle hint) {
     String className = message.getClass().getName();
     logger.atInfo().log(() -> "Send " + ((hint == null) ? "OVR" : "DIR") + " T" + ((int)message.getTag()) + " " + className.substring(className.lastIndexOf('.') + 8));
     statisticsCollector.countMessageSent(message.getTag());
+    if (continuations != null)
+      continuations.expectResponses(message, hint);
     endpoint.route(id, message, hint);
   }
 

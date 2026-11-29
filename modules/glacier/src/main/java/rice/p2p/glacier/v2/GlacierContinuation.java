@@ -36,9 +36,35 @@ advised of the possibility of such damage.
 *******************************************************************************/
 package rice.p2p.glacier.v2;
 
+import java.util.LinkedHashMap;
+import java.util.Map;
+
+import rice.p2p.commonapi.Id;
+import rice.p2p.glacier.v2.messaging.GlacierMessage;
+
 public abstract class GlacierContinuation {
 
-  private int myUID;
+  /** The most distinct (response type, responder) pairs a continuation remembers; the oldest is forgotten beyond. */
+  private static final int MAX_EXPECTED_RESPONSES = 1024;
+
+  /**
+   * A response a continuation waits for.
+   *
+   * @param type the class of the response message
+   * @param responder the id of the node that alone may send it, or null if the request was routed and any node on
+   *     its route may answer
+   */
+  private record ExpectedResponse(Class<? extends GlacierMessage> type, Id responder) {
+  }
+
+  private final Map<ExpectedResponse, Boolean> expectedResponses = new LinkedHashMap<>() {
+    @Override
+    protected boolean removeEldestEntry(Map.Entry<ExpectedResponse, Boolean> eldest) {
+      return size() > MAX_EXPECTED_RESPONSES;
+    }
+  };
+
+  private long myUID;
 
   private boolean terminated;
 
@@ -66,13 +92,34 @@ public abstract class GlacierContinuation {
       timeoutExpired();
   }
 
-  public void setup(int uid) {
+  public void setup(long uid) {
     myUID = uid;
     terminated = false;
   }
 
-  public int getMyUID() {
+  public long getMyUID() {
     return myUID;
+  }
+
+  /**
+   * Notes that a request of this continuation was sent, and which response may answer it.
+   *
+   * @param responder the id of the node the request was sent to directly, or null for a routed request
+   */
+  synchronized void expectResponse(Class<? extends GlacierMessage> type, Id responder) {
+    expectedResponses.put(new ExpectedResponse(type, responder), Boolean.TRUE);
+  }
+
+  /**
+   * @param sender the id of the node the response arrived from, or null if the endpoint cannot tell
+   * @return whether a request of this continuation may be answered by a response of this class from this node
+   */
+  synchronized boolean mayBeAnsweredBy(Class<? extends GlacierMessage> type, Id sender) {
+    for (ExpectedResponse expected : expectedResponses.keySet()) {
+      if (expected.type() == type && (expected.responder() == null || sender == null || expected.responder().equals(sender)))
+        return true;
+    }
+    return false;
   }
 
   public boolean hasTerminated() {

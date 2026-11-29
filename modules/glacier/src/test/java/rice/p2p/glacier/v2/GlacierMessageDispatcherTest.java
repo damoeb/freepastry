@@ -44,8 +44,8 @@ import rice.pastry.testing.WireRoundTrip.SocketNode;
 @DisplayName("Glacier message dispatcher")
 class GlacierMessageDispatcherTest {
   private static final long TIMEOUT_SECONDS = 10;
-  /** Version byte, uid (int) and tag (char) precede the response flag on the wire. */
-  private static final int RESPONSE_FLAG_OFFSET = 1 + Integer.BYTES + Character.BYTES;
+  /** Version byte, uid (long) and tag (char) precede the response flag on the wire. */
+  private static final int RESPONSE_FLAG_OFFSET = 1 + Long.BYTES + Character.BYTES;
 
   private Environment env;
   private Endpoint endpoint;
@@ -130,7 +130,7 @@ class GlacierMessageDispatcherTest {
     GlacierMessageDispatcher testObj = new GlacierMessageDispatcher(null, null, null, null, null, null, null,
         LoggerFactory.getLogger(GlacierMessageDispatcherTest.class));
 
-    env.getSelectorManager().invoke(() -> testObj.deliver(peer.getId(), forged));
+    env.getSelectorManager().invoke(() -> testObj.deliver(peer.getId(), forged, peer));
 
     awaitSelectorLoop();
     assertEquals(List.of(), reported);

@@ -109,7 +109,7 @@ public class GlacierImpl implements Glacier, ExpiringPast, VersioningPast, Appli
     FragmentLocator locator = new FragmentLocator(factory, numFragments);
     this.neighborhood = new GlacierNeighborhood(neighborStorage, factory, endpoint.getLocalNodeHandle().getId(), config.neighborTimeout(), environment, logger);
     this.statisticsCollector = new GlacierStatisticsCollector(config, scheduler, trafficShaper, neighborhood, trash, fragmentStorage, neighborStorage, instance, environment, logger);
-    GlacierMessageSender router = new GlacierMessageSender(endpoint, statisticsCollector, logger);
+    GlacierMessageSender router = new GlacierMessageSender(endpoint, statisticsCollector, scheduler, logger);
     this.retriever = new GlacierRetriever(config, numFragments, numSurvivors, instance, policy, endpoint, scheduler, router, locator, trafficShaper, trash, environment, logger);
     GlacierBulkRefresh bulkRefresh = new GlacierBulkRefresh(config, numFragments, numSurvivors, policy, scheduler, router, locator, neighborhood, fragmentStorage, factory, environment, logger);
     this.inserter = new GlacierInserter(config, numFragments, numSurvivors, policy, endpoint, scheduler, router, locator, trafficShaper, retriever, bulkRefresh, environment, logger);
@@ -186,7 +186,15 @@ public class GlacierImpl implements Glacier, ExpiringPast, VersioningPast, Appli
 
   @Override
   public void deliver(Id id, Message message) {
-    dispatcher.deliver(id, message);
+    dispatcher.deliver(id, message, null);
+  }
+
+  /**
+   * The previous hop is who a response arrived from: it must be the node the request was sent to.
+   */
+  @Override
+  public void deliver(Id id, Message message, NodeHandle previousHop) {
+    dispatcher.deliver(id, message, previousHop);
   }
 
   @Override

@@ -2,7 +2,6 @@ package rice.p2p.glacier.v2;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -76,7 +75,7 @@ class GlacierResponseBindingTest {
     holder = GlacierFakes.nodeHandle(factory.buildId("holder"));
     insider = GlacierFakes.nodeHandle(factory.buildId("insider"));
     registry = new GlacierContinuationRegistry(GlacierFakes.endpoint(local, routed), env, LOGGER);
-    router = GlacierFakes.router(local, routed, env);
+    router = GlacierFakes.router(local, routed, env, registry);
     GlacierTrafficShaper trafficShaper = new GlacierTrafficShaper(GlacierConfig.fromParameters(env.getParameters()), 4, env, LOGGER);
     testObj = new GlacierMessageDispatcher(registry, trafficShaper, null, null, null, null, null, LOGGER);
     pending = new Recorder();
@@ -94,11 +93,11 @@ class GlacierResponseBindingTest {
 
   /** The pending continuation asks the holder, directly, which fragments it has. */
   private void queryTheHolder() {
-    router.sendMessage(holder.getId(), new GlacierQueryMessage((int) requestId(), new FragmentKey[] {fragmentKey()}, local, holder.getId(), GlacierTags.LOOKUP), holder);
+    router.sendMessage(holder.getId(), new GlacierQueryMessage(requestId(), new FragmentKey[] {fragmentKey()}, local, holder.getId(), GlacierTags.LOOKUP), holder);
   }
 
   private GlacierResponseMessage answerWith(long uid) {
-    return new GlacierResponseMessage((int) uid, fragmentKey(), true, 0, true, holder, local.getId(), true, GlacierTags.LOOKUP);
+    return new GlacierResponseMessage(uid, fragmentKey(), true, 0, true, holder, local.getId(), true, GlacierTags.LOOKUP);
   }
 
   private long requestId() {
@@ -106,9 +105,7 @@ class GlacierResponseBindingTest {
   }
 
   private void deliver(Message message, NodeHandle from) {
-    // the endpoint's previous hop reaches the dispatcher only after the fix; the helper takes it
-    assertNotNull(from);
-    testObj.deliver(local.getId(), message);
+    testObj.deliver(local.getId(), message, from);
   }
 
   @Test
@@ -139,7 +136,7 @@ class GlacierResponseBindingTest {
     Recorder second = new Recorder();
     registry.addContinuation(second);
 
-    assertNotEquals((long) pending.getMyUID() + 1, (long) second.getMyUID(), "the request ids are consecutive");
+    assertNotEquals(pending.getMyUID() + 1, second.getMyUID(), "the request ids are consecutive");
   }
 
   @Test
@@ -157,7 +154,7 @@ class GlacierResponseBindingTest {
   void aResponseOfAnotherTypeIsIgnored() {
     queryTheHolder();
 
-    deliver(new GlacierNeighborResponseMessage((int) requestId(), new Id[0], new long[0], holder, local.getId(), GlacierTags.LOOKUP), holder);
+    deliver(new GlacierNeighborResponseMessage(requestId(), new Id[0], new long[0], holder, local.getId(), GlacierTags.LOOKUP), holder);
 
     assertEquals(List.of(), pending.resumedWith, "a neighbor response resumed a query");
   }
@@ -168,5 +165,25 @@ class GlacierResponseBindingTest {
     deliver(answerWith(requestId()), holder);
 
     assertEquals(List.of(), pending.resumedWith, "a response resumed a continuation that sent no request");
+  }
+
+  @Test
+  @DisplayName("a response whose sender the endpoint cannot tell is checked by id and type only")
+  void aResponseFromAnUnknownSenderIsCheckedByIdAndType() {
+    queryTheHolder();
+
+    deliver(answerWith(requestId()), null);
+
+    assertEquals(1, pending.resumedWith.size());
+  }
+
+  @Test
+  @DisplayName("any node on the route may answer a routed request")
+  void aRoutedRequestMayBeAnsweredByAnyNode() {
+    router.sendMessage(holder.getId(), new GlacierQueryMessage(requestId(), new FragmentKey[] {fragmentKey()}, local, holder.getId(), GlacierTags.LOOKUP), null);
+
+    deliver(answerWith(requestId()), insider);
+
+    assertEquals(1, pending.resumedWith.size());
   }
 }

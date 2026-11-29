@@ -41,6 +41,7 @@ import org.slf4j.Logger;
 import rice.p2p.commonapi.Endpoint;
 import rice.p2p.commonapi.Id;
 import rice.p2p.commonapi.Message;
+import rice.p2p.commonapi.NodeHandle;
 import rice.p2p.commonapi.rawserialization.MessageDeserializer;
 import rice.p2p.glacier.v2.messaging.GlacierDataMessage;
 import rice.p2p.glacier.v2.messaging.GlacierFetchMessage;
@@ -110,7 +111,10 @@ final class GlacierMessageDispatcher {
     };
   }
 
-  void deliver(Id id, Message message) {
+  /**
+   * @param previousHop the node the message arrived from as the endpoint reports it, or null if it cannot tell
+   */
+  void deliver(Id id, Message message, NodeHandle previousHop) {
 
     final GlacierMessage msg = (GlacierMessage) message;
     logger.debug("Received message {} with destination {} from {}", msg, id, msg.getSource().getId());
@@ -119,7 +123,7 @@ final class GlacierMessageDispatcher {
       trafficShaper.charge(glacierDataMessage);
 
     if (msg.isResponse()) {
-      GlacierContinuation continuation = scheduler.get(msg.getUID());
+      GlacierContinuation continuation = scheduler.getAnswered(msg, previousHop);
 
       if (continuation != null) {
         if (!continuation.hasTerminated()) {
@@ -129,8 +133,6 @@ final class GlacierMessageDispatcher {
         } else {
           logger.debug("Message UID#{} is response, but continuation has already terminated", msg.getUID());
         }
-      } else {
-        logger.debug("Unusual: Message UID#{} is response, but continuation not found", msg.getUID());
       }
 
       return;

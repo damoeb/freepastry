@@ -54,11 +54,11 @@ public final class GlacierFetchMessage extends GlacierMessage {
   public static final int FETCH_MANIFEST = 2;
   public static final int FETCH_FRAGMENT_AND_MANIFEST = FETCH_FRAGMENT | FETCH_MANIFEST;
 
-  public GlacierFetchMessage(int uid, FragmentKey key, int request, NodeHandle source, Id dest, char tag) {
+  public GlacierFetchMessage(long uid, FragmentKey key, int request, NodeHandle source, Id dest, char tag) {
     this(uid, new FragmentKey[] { key }, request, source, dest, tag);
   }
 
-  public GlacierFetchMessage(int uid, FragmentKey[] keys, int request, NodeHandle source, Id dest, char tag) {
+  public GlacierFetchMessage(long uid, FragmentKey[] keys, int request, NodeHandle source, Id dest, char tag) {
     super(uid, source, dest, false, tag);
 
     this.keys = keys;
@@ -94,7 +94,7 @@ public final class GlacierFetchMessage extends GlacierMessage {
 
   @Override
   public void serialize(OutputBuffer buf) throws IOException {
-    buf.writeByte((byte)0); // version
+    buf.writeByte((byte)1); // version
     super.serialize(buf);
 
     buf.writeInt(request);
@@ -108,7 +108,7 @@ public final class GlacierFetchMessage extends GlacierMessage {
   public static GlacierFetchMessage build(InputBuffer buf, Endpoint endpoint) throws IOException {
     byte version = buf.readByte();
     switch(version) {
-      case 0:
+      case 1:
         return new GlacierFetchMessage(buf, endpoint);
       default:
         throw new IOException("Unknown Version: "+version);

@@ -52,7 +52,7 @@ public sealed abstract class GlacierMessage implements RawMessage
     GlacierResponseMessage, GlacierSyncMessage, GlacierTimeoutMessage {
 
   // the unique id for this message
-  private final int id;
+  private final long id;
 
   // the tag of this message
   private final char tag;
@@ -73,7 +73,7 @@ public sealed abstract class GlacierMessage implements RawMessage
    * @param source The source address
    * @param dest The destination address
    */
-  protected GlacierMessage(int id, NodeHandle source, Id dest, boolean isResponse, char tag) {
+  protected GlacierMessage(long id, NodeHandle source, Id dest, boolean isResponse, char tag) {
     this.id = id;
     this.source = source;
     this.dest = dest;
@@ -102,7 +102,7 @@ public sealed abstract class GlacierMessage implements RawMessage
    *
    * @return The id of this message
    */
-  public int getUID() {
+  public long getUID() {
     return id;
   }
 
@@ -134,7 +134,7 @@ public sealed abstract class GlacierMessage implements RawMessage
 
   @Override
   public void serialize(OutputBuffer buf) throws IOException {
-    buf.writeInt(id);
+    buf.writeLong(id);
     buf.writeChar(tag);
     buf.writeBoolean(isResponse);
     buf.writeShort(dest.getType());
@@ -143,7 +143,7 @@ public sealed abstract class GlacierMessage implements RawMessage
   }
 
   public GlacierMessage(InputBuffer buf, Endpoint endpoint) throws IOException {
-    id = buf.readInt();
+    id = buf.readLong();
     tag = buf.readChar();
     isResponse = buf.readBoolean();
     dest = endpoint.readId(buf, buf.readShort());

@@ -51,8 +51,13 @@ final class GlacierFakes {
 
   /** A router on top of {@link #endpoint}; the statistics collector only counts messages, so it needs no collaborators. */
   static GlacierMessageSender router(NodeHandle local, List<Object> routed, Environment env) {
+    return router(local, routed, env, null);
+  }
+
+  /** A router that notes the requests it sends with the registry, which then binds the responses to them. */
+  static GlacierMessageSender router(NodeHandle local, List<Object> routed, Environment env, GlacierContinuationRegistry continuations) {
     GlacierStatisticsCollector statistics = new GlacierStatisticsCollector(null, null, null, null, null, null, null, null, env,LoggerFactory.getLogger(GlacierFakes.class));
-    return new GlacierMessageSender(endpoint(local, routed), statistics, LoggerFactory.getLogger(GlacierFakes.class));
+    return new GlacierMessageSender(endpoint(local, routed), statistics, continuations, LoggerFactory.getLogger(GlacierFakes.class));
   }
 
   /** A storage manager whose calls are answered by the given handler. */

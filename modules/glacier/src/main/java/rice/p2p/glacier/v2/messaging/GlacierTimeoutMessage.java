@@ -49,7 +49,7 @@ public final class GlacierTimeoutMessage extends GlacierMessage {
    * @param uid The unique id
    * @param local The local nodehandle
    */
-  public GlacierTimeoutMessage(int uid, NodeHandle local) {
+  public GlacierTimeoutMessage(long uid, NodeHandle local) {
     super(uid, local, local.getId(), false, (char)0);
   }
 

@@ -48,7 +48,7 @@ import rice.p2p.commonapi.rawserialization.OutputBuffer;
 public final class GlacierNeighborRequestMessage extends GlacierMessage {
   private final IdRange requestedRange;
 
-  public GlacierNeighborRequestMessage(int uid, IdRange requestedRange, NodeHandle source, Id dest, char tag) {
+  public GlacierNeighborRequestMessage(long uid, IdRange requestedRange, NodeHandle source, Id dest, char tag) {
     super(uid, source, dest, false, tag);
 
     this.requestedRange = requestedRange;
@@ -71,7 +71,7 @@ public final class GlacierNeighborRequestMessage extends GlacierMessage {
 
   @Override
   public void serialize(OutputBuffer buf) throws IOException {
-    buf.writeByte((byte)0); // version
+    buf.writeByte((byte)1); // version
     super.serialize(buf);
     requestedRange.serialize(buf);
   }
@@ -79,7 +79,7 @@ public final class GlacierNeighborRequestMessage extends GlacierMessage {
   public static GlacierNeighborRequestMessage build(InputBuffer buf, Endpoint endpoint) throws IOException {
     byte version = buf.readByte();
     switch(version) {
-      case 0:
+      case 1:
         return new GlacierNeighborRequestMessage(buf, endpoint);
       default:
         throw new IOException("Unknown Version: "+version);

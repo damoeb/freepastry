@@ -52,11 +52,11 @@ public final class GlacierResponseMessage extends GlacierMessage {
   private final boolean[] haveIt;
   private final boolean[] authoritative;
 
-  public GlacierResponseMessage(int uid, FragmentKey key, boolean haveIt, long lifetime, boolean authoritative, NodeHandle source, Id dest, boolean isResponse, char tag) {
+  public GlacierResponseMessage(long uid, FragmentKey key, boolean haveIt, long lifetime, boolean authoritative, NodeHandle source, Id dest, boolean isResponse, char tag) {
     this(uid, new FragmentKey[] { key }, new boolean[] { haveIt }, new long[] { lifetime }, new boolean[] { authoritative }, source, dest, isResponse, tag);
   }
 
-  public GlacierResponseMessage(int uid, FragmentKey[] keys, boolean[] haveIt, long[] lifetimes, boolean[] authoritative, NodeHandle source, Id dest, boolean isResponse, char tag) {
+  public GlacierResponseMessage(long uid, FragmentKey[] keys, boolean[] haveIt, long[] lifetimes, boolean[] authoritative, NodeHandle source, Id dest, boolean isResponse, char tag) {
     super(uid, source, dest, isResponse, tag);
 
     this.keys = keys;
@@ -98,7 +98,7 @@ public final class GlacierResponseMessage extends GlacierMessage {
 
   @Override
   public void serialize(OutputBuffer buf) throws IOException {
-    buf.writeByte((byte)0); // version
+    buf.writeByte((byte)1); // version
     super.serialize(buf);
 
     buf.writeInt(keys.length);
@@ -123,7 +123,7 @@ public final class GlacierResponseMessage extends GlacierMessage {
   public static GlacierResponseMessage build(InputBuffer buf, Endpoint endpoint) throws IOException {
     byte version = buf.readByte();
     switch(version) {
-      case 0:
+      case 1:
         return new GlacierResponseMessage(buf, endpoint);
       default:
         throw new IOException("Unknown Version: "+version);

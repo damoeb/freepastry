@@ -49,7 +49,7 @@ public final class GlacierNeighborResponseMessage extends GlacierMessage {
   private final Id[] neighbors;
   private final long[] lastSeen;
 
-  public GlacierNeighborResponseMessage(int uid, Id[] neighbors, long[] lastSeen, NodeHandle source, Id dest, char tag) {
+  public GlacierNeighborResponseMessage(long uid, Id[] neighbors, long[] lastSeen, NodeHandle source, Id dest, char tag) {
     super(uid, source, dest, true, tag);
 
     this.neighbors = neighbors;
@@ -87,7 +87,7 @@ public final class GlacierNeighborResponseMessage extends GlacierMessage {
 
   @Override
   public void serialize(OutputBuffer buf) throws IOException {
-    buf.writeByte((byte)0); // version
+    buf.writeByte((byte)1); // version
     super.serialize(buf);
     buf.writeInt(lastSeen.length);
     for (int i = 0; i < lastSeen.length; i++) {
@@ -105,7 +105,7 @@ public final class GlacierNeighborResponseMessage extends GlacierMessage {
   public static GlacierNeighborResponseMessage build(InputBuffer buf, Endpoint endpoint) throws IOException {
     byte version = buf.readByte();
     switch(version) {
-      case 0:
+      case 1:
         return new GlacierNeighborResponseMessage(buf, endpoint);
       default:
         throw new IOException("Unknown Version: "+version);

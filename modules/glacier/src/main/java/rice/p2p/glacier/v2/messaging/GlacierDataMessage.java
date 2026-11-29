@@ -54,11 +54,11 @@ public final class GlacierDataMessage extends GlacierMessage {
   private final Fragment[] fragments;
   private final Manifest[] manifests;
 
-  public GlacierDataMessage(int uid, FragmentKey key, Fragment fragment, Manifest manifest, NodeHandle source, Id dest, boolean isResponse, char tag) {
+  public GlacierDataMessage(long uid, FragmentKey key, Fragment fragment, Manifest manifest, NodeHandle source, Id dest, boolean isResponse, char tag) {
     this(uid, new FragmentKey[] { key }, new Fragment[] { fragment }, new Manifest[] { manifest }, source, dest, isResponse, tag);
   }
 
-  public GlacierDataMessage(int uid, FragmentKey[] keys, Fragment[] fragments, Manifest[] manifests, NodeHandle source, Id dest, boolean isResponse, char tag) {
+  public GlacierDataMessage(long uid, FragmentKey[] keys, Fragment[] fragments, Manifest[] manifests, NodeHandle source, Id dest, boolean isResponse, char tag) {
     super(uid, source, dest, isResponse, tag);
 
     this.keys = keys;
@@ -96,7 +96,7 @@ public final class GlacierDataMessage extends GlacierMessage {
 
   @Override
   public void serialize(OutputBuffer buf) throws IOException {
-    buf.writeByte((byte)0); // version
+    buf.writeByte((byte)1); // version
     super.serialize(buf);
 
     int l = fragments.length;
@@ -131,7 +131,7 @@ public final class GlacierDataMessage extends GlacierMessage {
   public static GlacierDataMessage build(InputBuffer buf, Endpoint endpoint) throws IOException {
     byte version = buf.readByte();
     switch(version) {
-      case 0:
+      case 1:
         return new GlacierDataMessage(buf, endpoint);
       default:
         throw new IOException("Unknown Version: "+version);

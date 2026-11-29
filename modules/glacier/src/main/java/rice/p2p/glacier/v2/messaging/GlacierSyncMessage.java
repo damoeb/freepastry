@@ -51,7 +51,7 @@ public final class GlacierSyncMessage extends GlacierMessage {
   private final int offsetFID;
   private final FragmentBloomFilter bloomFilter;
 
-  public GlacierSyncMessage(int uid, IdRange range, int offsetFID, FragmentBloomFilter bloomFilter, NodeHandle source, Id dest, char tag) {
+  public GlacierSyncMessage(long uid, IdRange range, int offsetFID, FragmentBloomFilter bloomFilter, NodeHandle source, Id dest, char tag) {
     super(uid, source, dest, false, tag);
 
     this.range = range;
@@ -84,7 +84,7 @@ public final class GlacierSyncMessage extends GlacierMessage {
 
   @Override
   public void serialize(OutputBuffer buf) throws IOException {
-    buf.writeByte((byte)0); // version
+    buf.writeByte((byte)1); // version
     super.serialize(buf);
     buf.writeInt(offsetFID);
     range.serialize(buf);
@@ -94,7 +94,7 @@ public final class GlacierSyncMessage extends GlacierMessage {
   public static GlacierSyncMessage build(InputBuffer buf, Endpoint endpoint) throws IOException {
     byte version = buf.readByte();
     switch(version) {
-      case 0:
+      case 1:
         return new GlacierSyncMessage(buf, endpoint);
       default:
         throw new IOException("Unknown Version: "+version);

@@ -52,7 +52,7 @@ public final class GlacierRefreshPatchMessage extends GlacierMessage {
   private final long[] lifetimes;
   private final byte[][] signatures;
 
-  public GlacierRefreshPatchMessage(int uid, VersionKey[] keys, long[] lifetimes, byte[][] signatures, NodeHandle source, Id dest, char tag) {
+  public GlacierRefreshPatchMessage(long uid, VersionKey[] keys, long[] lifetimes, byte[][] signatures, NodeHandle source, Id dest, char tag) {
     super(uid, source, dest, false, tag);
 
     this.keys = keys;
@@ -93,7 +93,7 @@ public final class GlacierRefreshPatchMessage extends GlacierMessage {
 
   @Override
   public void serialize(OutputBuffer buf) throws IOException {
-    buf.writeByte((byte)0); // version
+    buf.writeByte((byte)1); // version
     super.serialize(buf);
 
     buf.writeInt(lifetimes.length);
@@ -116,7 +116,7 @@ public final class GlacierRefreshPatchMessage extends GlacierMessage {
   public static GlacierRefreshPatchMessage build(InputBuffer buf, Endpoint endpoint) throws IOException {
     byte version = buf.readByte();
     switch(version) {
-      case 0:
+      case 1:
         return new GlacierRefreshPatchMessage(buf, endpoint);
       default:
         throw new IOException("Unknown Version: "+version);
