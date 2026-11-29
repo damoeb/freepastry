@@ -78,6 +78,12 @@ public class RouteMessage extends PastryRawMessage implements rice.p2p.commonapi
 
   private int auxAddress;
 
+  /** secure lookups (design 2b): the nonce the originator waits for a receipt under */
+  private long nonce;
+
+  /** secure lookups: the node that made the lookup and waits for the receipt; null if the lookup is not secure */
+  private @Nullable NodeHandle originator;
+
   private NodeHandle nextHop;
 
   private Message internalMsg;
@@ -204,6 +210,30 @@ public class RouteMessage extends PastryRawMessage implements rice.p2p.commonapi
     return nextHop;
   }
 
+  /**
+   * Makes this a secure lookup (design 2b): the root that delivers it sends a signed receipt to {@code originator}
+   * under {@code nonce}. Travels in the version 2 wire format; a message sent with a lower configured version is
+   * written as version 2.
+   *
+   * @param nonce the random nonce the originator waits under
+   * @param originator the node that made the lookup
+   */
+  public void setSecureLookup(long nonce, NodeHandle originator) {
+    this.nonce = nonce;
+    this.originator = originator;
+    getOptions().setSecure(true);
+  }
+
+  /** @return the nonce of a secure lookup, 0 if the lookup is not secure */
+  public long getNonce() {
+    return nonce;
+  }
+
+  /** @return the node that made a secure lookup, null if the lookup is not secure */
+  public @Nullable NodeHandle getOriginator() {
+    return originator;
+  }
+
   public void setNextHop(NodeHandle nodeHandle) {
     nextHop = nodeHandle;
   }
@@ -285,6 +315,17 @@ public class RouteMessage extends PastryRawMessage implements rice.p2p.commonapi
   }
 
   /**
+   * version 2: as version 1, with a flags byte after the target (or destination handle):
+   *   +-+-+-+-+-+-+-+-+
+   *   + byte flags    +   bit 0 = secure lookup, bit 1 = redundant copy
+   *   +-+-+-+-+-+-+-+-+
+   *   and, only if bit 0 is set, before the internal message:
+   *   +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
+   *   +            long nonce                                         +
+   *   +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
+   *   +            NodeHandle originator                              +
+   *   +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
+   *
    * version 1:
    *   +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
    *   +            int auxAddress                                     +
@@ -357,10 +398,44 @@ public class RouteMessage extends PastryRawMessage implements rice.p2p.commonapi
         }
         return new RouteMessage(target, auxAddress, prev, buf, priority, pn, destHandle, outputVersion);
       }
+    case 2:
+      {
+        int auxAddress = buf.readInt();
+        NodeHandle destHandle = null;
+        Id target = null;
+        boolean hasDestHandle = buf.readBoolean();
+        if (hasDestHandle) {
+          destHandle = pn.readNodeHandle(buf);
+          target = destHandle.getNodeId();
+        } else {
+          target = Id.build(buf);
+        }
+        byte flags = buf.readByte();
+        if ((flags & ~KNOWN_FLAGS) != 0) {
+          throw new IOException("Unknown RouteMessage flags: " + flags);
+        }
+        boolean isSecure = (flags & FLAG_SECURE) != 0;
+        long nonce = 0;
+        NodeHandle originator = null;
+        if (isSecure) {
+          nonce = buf.readLong();
+          originator = pn.readNodeHandle(buf);
+        }
+        RouteMessage routeMessage = new RouteMessage(target, auxAddress, prev, buf, priority, pn, destHandle, outputVersion);
+        if (isSecure) routeMessage.setSecureLookup(nonce, originator);
+        routeMessage.getOptions().setRedundantCopy((flags & FLAG_REDUNDANT_COPY) != 0);
+        return routeMessage;
+      }
       default:
         throw new IOException("Unknown Version: "+version);
     }
   }
+
+  /** bit 0 of the flags byte of version 2 */
+  private static final int FLAG_SECURE = 1;
+  /** bit 1 of the flags byte of version 2 */
+  private static final int FLAG_REDUNDANT_COPY = 2;
+  private static final int KNOWN_FLAGS = FLAG_SECURE | FLAG_REDUNDANT_COPY;
 
   public RouteMessage(Id target, int auxAddress, NodeHandle prev, InputBuffer buf, byte priority, PastryNode pn, NodeHandle destinationHandle, byte serializeVersion) throws IOException {
     this(target, (PastryRawMessage) null, null, null, serializeVersion);
@@ -378,19 +453,36 @@ public class RouteMessage extends PastryRawMessage implements rice.p2p.commonapi
 
   @Override
   public void serialize(OutputBuffer buf) throws IOException {
-    buf.writeByte(version); // version (deserialized in build())
+    // a secure lookup or a redundant copy needs the flags of version 2, whatever version is configured
+    byte wireVersion = version < 2 && (getOptions().isSecure() || getOptions().isRedundantCopy()) ? 2 : version;
+    buf.writeByte(wireVersion); // version (deserialized in build())
     buf.writeInt(auxAddress); // (deserialized in build())
-    switch (version) {
+    switch (wireVersion) {
     case 0:
       target.serialize(buf); // (deserialized in build())
       break;
     case 1:
+    case 2:
       buf.writeBoolean(destinationHandle != null); // (deserialized in build())
       if (destinationHandle != null) {
         destinationHandle.serialize(buf); // (deserialized in build())
       } else {
         target.serialize(buf); // (deserialized in build())
       }
+      if (wireVersion == 2) {
+        boolean isSecure = getOptions().isSecure();
+        if (isSecure && originator == null) {
+          throw new IOException("Cannot serialize " + this + ": a secure lookup has no originator");
+        }
+        buf.writeByte((byte) ((isSecure ? FLAG_SECURE : 0) | (getOptions().isRedundantCopy() ? FLAG_REDUNDANT_COPY : 0)));
+        if (isSecure) {
+          buf.writeLong(nonce);
+          originator.serialize(buf);
+        }
+      }
+      break;
+    default:
+      throw new IOException("Cannot serialize " + this + ": unknown version " + wireVersion);
     } // switch
 
     if (serializedMsg != null) { // pri, sdr

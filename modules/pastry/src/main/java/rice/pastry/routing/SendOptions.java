@@ -50,6 +50,10 @@ public class SendOptions {
 
   private boolean rerouteIfSuspected;
 
+  private boolean secure;
+
+  private boolean redundantCopy;
+
   public static final boolean defaultAllowMultipleHops = true;
 
   public static final boolean defaultRerouteIfSuspected = true;
@@ -84,6 +88,30 @@ public class SendOptions {
 
   public void setRerouteIfSuspected(boolean b) {
     rerouteIfSuspected = b;
+  }
+
+  /**
+   * Whether this is a secure lookup (design 2b): the originator waits for a signed receipt of the root, and the root
+   * sends one. Travels in the {@link RouteMessage} (version 2 of its wire format).
+   */
+  public boolean isSecure() {
+    return secure;
+  }
+
+  public void setSecure(boolean isSecure) {
+    secure = isSecure;
+  }
+
+  /**
+   * Whether this message is one of the redundant copies of a secure lookup (design 2d, a later phase): it is routed
+   * through the constrained table only. Travels in the {@link RouteMessage}; no router reads it yet.
+   */
+  public boolean isRedundantCopy() {
+    return redundantCopy;
+  }
+
+  public void setRedundantCopy(boolean isRedundantCopy) {
+    redundantCopy = isRedundantCopy;
   }
 
 }
