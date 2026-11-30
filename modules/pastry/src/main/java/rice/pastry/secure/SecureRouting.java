@@ -9,7 +9,6 @@ import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Consumer;
 import org.jspecify.annotations.Nullable;
-import org.mpisws.p2p.transport.util.TokenBucketMap;
 import org.slf4j.event.Level;
 import rice.environment.params.Parameters;
 import rice.environment.random.RandomSource;
@@ -81,8 +80,7 @@ public class SecureRouting extends PastryAppl {
   private final RandomSource random;
   private final Config config;
   private final IdSpaceMonitor monitor;
-  private final TokenBucketMap<Boolean> receipts;
-  private final TokenBucketMap<Id> receiptsPerPeer;
+  private final ReceiptBudget receiptBudget;
   private final Map<Long, Pending> pending = new LinkedHashMap<>();
   private final List<Consumer<LookupVerdict>> listeners = new ArrayList<>();
   private int refusedReceipts;
@@ -102,9 +100,7 @@ public class SecureRouting extends PastryAppl {
     this.random = random;
     this.config = config;
     this.monitor = new IdSpaceMonitor(node.getLeafSet());
-    this.receipts = new TokenBucketMap<>(config.receiptsPerSecond(), config.receiptBurst(), 1);
-    this.receiptsPerPeer = new TokenBucketMap<>(config.receiptsPerPeerPerSecond(), config.receiptPerPeerBurst(),
-        config.maxPeers());
+    this.receiptBudget = new ReceiptBudget(config);
   }
 
   private static final class ReceiptDeserializer extends PastryMessageDeserializer {
@@ -233,8 +229,7 @@ public class SecureRouting extends PastryAppl {
     if (originator == null || !isEmittingReceipt(message)) return;
     long nowMillis = thePastryNode.getEnvironment().getTimeSource().currentTimeMillis();
     NodeHandle previousHop = message.getReceivedFrom();
-    boolean isWithinBudget = receipts.tryTake(Boolean.TRUE, nowMillis)
-        && (previousHop == null || receiptsPerPeer.tryTake(previousHop.getNodeId(), nowMillis));
+    boolean isWithinBudget = receiptBudget.tryTake(previousHop == null ? null : previousHop.getNodeId(), nowMillis);
     if (!isWithinBudget) {
       refusedReceipts++;
       thePastryNode.getEnvironment().getLogRateLimiter().at(logger, Level.INFO, "secure.receipt-budget")
