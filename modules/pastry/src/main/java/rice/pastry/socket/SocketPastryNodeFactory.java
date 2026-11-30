@@ -38,12 +38,15 @@ package rice.pastry.socket;
 
 import java.io.IOException;
 import java.net.BindException;
+import java.net.Inet4Address;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.net.NetworkInterface;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.SocketException;
 import java.nio.ByteBuffer;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
@@ -192,7 +195,8 @@ public class SocketPastryNodeFactory extends TransportPastryNodeFactory {
    *
    * Here is order for bind address 1) bindAddress parameter 2) if bindAddress
    * is null, then parameter: socket_bindAddress (if it exists) 3) if
-   * socket_bindAddress doesn't exist, then InetAddress.getLocalHost()
+   * socket_bindAddress doesn't exist, then InetAddress.getLocalHost(), or, if
+   * no interface holds that address, the first up non-loopback IPv4 address
    *
    * @param nodeIdFactory The factory for building node ids
    * @param bindAddress which address to bind to
@@ -219,6 +223,12 @@ public class SocketPastryNodeFactory extends TransportPastryNodeFactory {
     // user didn't specify localAddress via param or config file, ask OS
     if (localAddress == null) {
       localAddress = InetAddress.getLocalHost();
+      if (NetworkInterface.getByInetAddress(localAddress) == null) {
+        // the host name resolves (stale DNS, /etc/hosts) to an address no interface holds, so nothing can bind to it
+        InetAddress heldAddress = firstHeldNonLoopbackIpv4Address();
+        logger.warn("Host name resolves to {}, which no interface holds, using {}", localAddress, heldAddress);
+        localAddress = heldAddress;
+      }
 
       Socket temp = null;
       ServerSocket test2 = null;
@@ -259,6 +269,17 @@ public class SocketPastryNodeFactory extends TransportPastryNodeFactory {
       }
       }
     }
+  }
+
+  /** The first up, non-loopback, non-link-local IPv4 address of an interface of this machine, else loopback. */
+  private static InetAddress firstHeldNonLoopbackIpv4Address() throws SocketException {
+    for (NetworkInterface networkInterface : Collections.list(NetworkInterface.getNetworkInterfaces())) {
+      if (!networkInterface.isUp() || networkInterface.isLoopback()) continue;
+      for (InetAddress address : Collections.list(networkInterface.getInetAddresses())) {
+        if (address instanceof Inet4Address && !address.isLinkLocalAddress()) return address;
+      }
+    }
+    return InetAddress.getLoopbackAddress();
   }
 
   public InetAddress getBindAddress() {
