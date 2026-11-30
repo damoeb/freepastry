@@ -2,6 +2,7 @@ package rice.pastry.socket;
 
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.net.NetworkInterface;
 import java.net.ServerSocket;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
@@ -21,6 +22,7 @@ import rice.selector.SelectorLoop;
 import rice.testing.LocalAddresses;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -129,6 +131,15 @@ class SocketPastryNodeFactoryTest {
     second.boot(new InetSocketAddress(InetAddress.getLoopbackAddress(), firstPort));
 
     assertTrue(secondReady.get(30, TimeUnit.SECONDS));
+  }
+
+  @Test
+  void defaultBindAddressIsHeldByAnInterfaceOfThisMachine() throws Exception {
+    SocketPastryNodeFactory factory = new SocketPastryNodeFactory(new RandomNodeIdFactory(env), 0, env);
+
+    InetAddress bind = factory.getBindAddress();
+
+    assertNotNull(NetworkInterface.getByInetAddress(bind), bind + " is held by no interface of this machine");
   }
 
   private static CompletableFuture<Boolean> readyFuture(PastryNode node) {
