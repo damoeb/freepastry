@@ -1,16 +1,16 @@
 # FreePastry security handoff
 
-2026-11-29
+2026-11-30
 
-Every finding of the 2026-11-05 security review is fixed on `master` (merged from `java25-upgrade` with PR #1 on 2026-11-27): critical and high on 2026-11-05, medium and low on 2026-11-19. A second, resilience-focused analysis (2026-11-23: overlay attacks, denial of service, applications and trust) added waves A to D; waves A and B and phases P0, P0b, P1, P2 and P3 of the secure design are fixed below. The plan for the rest: `docs/security/SECURE-DESIGN.md` (approved 2026-11-27), coverage of the team's attack taxonomy: `docs/security/ATTACK-COVERAGE.md`, overview for readers: the slide deck in `docs/presentation/`.
+Every finding of the 2026-11-05 security review is fixed on `master` (merged from `java25-upgrade` with PR #1 on 2026-11-27): critical and high on 2026-11-05, medium and low on 2026-11-19. A second, resilience-focused analysis (2026-11-23: overlay attacks, denial of service, applications and trust) added waves A to D; waves A and B and phases P0, P0b, P1, P2, P3 and P4 of the secure design are fixed below. The plan for the rest: `docs/security/SECURE-DESIGN.md` (approved 2026-11-27), coverage of the team's attack taxonomy: `docs/security/ATTACK-COVERAGE.md`, overview for readers: the slide deck in `docs/presentation/`.
 
 ## Where things stand
 
 | Item | State |
 | --- | --- |
 | Branch | `master` on GitHub `damoeb/freepastry`; since PR #1 was merged, commits go directly to `master` |
-| Default build | `./mvnw -B clean verify`: BUILD SUCCESS at `6bbd926d`, 1573 tests, 0 failures, 1 skipped (a POSIX-only test) |
-| Integration build | `./mvnw -B clean verify -Pintegration`: BUILD SUCCESS at `5ea7a364`, 13 tests, about 20 min on a Mac that stays awake (on battery `caffeinate -s` does not hold, and sleep shows up as fork timeouts). It runs only the integration-tagged tests, so run both builds |
+| Default build | `./mvnw -B clean verify`: BUILD SUCCESS at `e530dd71`, 1659 tests, 0 failures, 0 skipped |
+| Integration build | `./mvnw -B clean verify -Pintegration`: BUILD SUCCESS at `e530dd71`, 15 tests, about 20 min on a Mac that stays awake (on battery `caffeinate -s` does not hold, and sleep shows up as fork timeouts). It runs only the integration-tagged tests, so run both builds |
 | Java | `export JAVA_HOME=$HOME/.sdkman/candidates/java/25.0.5.0+9-amzn PATH=$JAVA_HOME/bin:$PATH` before `./mvnw` |
 | Other branches | `upgdate`, `wip-ep-snapshot` (old, user-made, kept); agent worktrees under `.claude/worktrees/` while work is in flight |
 | Dependency scan | Every build writes a CycloneDX SBOM per module; OSV-Scanner on all of them at `0407ff49`: no known vulnerabilities. `-Psecurity-scan` (OWASP dependency-check) needs `NVD_API_KEY` |
@@ -86,6 +86,9 @@ Each fix has a test that fails on the code before it, reproducing the attack (fo
 | Routing-table capture (P1): a full slot took any closer handle at once, an unsolicited route row put every handle, one forged low RTT stuck forever, fast-pinging colluders captured slots | `881e31a0`, `78d15239`, `c41ceb04`, `519ba78d`, `349b7099`, `c502f570`, `a79b3ab9` | Certified mode keeps 3 handles per slot and picks a random near-best next hop (SecureRandom); replacement needs a margin and tenure; proximity is the median of the last 8 fresh RTTs; unsolicited rows put only their sender and fill holes; PNS measures each candidate and stops after 128 rows. Numbers: `docs/security/SECURE-DESIGN.md` |
 | PeerReview, file transfer and the output buffers created world-readable files; failed socket opens and throwing receivers could flood the log | `263543b8`, `19f6d805`, `b07c4230` | Owner-only files and directories; at most 10 lines per kind per minute, then a summary |
 | Glacier (wave B): any node could answer another node's request (ids from a counter); fragments with ids outside `numFragments` were stored and fetched; owner keys of any size or exponent and expirations any distance ahead were accepted | `67c04422`, `091c6091`, `4263e261`, `f546b9d5`, `006f3391`, `dc8a2b33` | Random 64-bit request ids; a response must have a type the request is answered with and, for a request sent to a node, come from that node (`glacier.unbound-response` in the security log); fragment ids checked on store and fetch; RSA owner keys 2048 to 4096 bits with an odd exponent; expiry beyond `p2p_glacier_maxExpirationAhead` (5 years) rejected. Wire: Glacier message format version 1 (long ids), version 0 refused |
+| Silent routing failures (P4): a lookup dropped, misrouted or answered by a colluder root looked like a normal answer, so the originator could not tell | `da76bdcb`, `81675387`, `b36f6381`, `e5f6092b`, `3deb4c12`, `5f94e2e8`, `e41f588e` | Secure lookups (`SendOptions.setSecure`, `PastryEndpoint.routeSecure`; always available in certified mode, `pastry_secure_routing` in plain mode): the root signs a `RootReceipt` (key, nonce, originator, its leaf set) before its application sees the lookup; the originator checks the signature against the CA, that the root is the closest id in the set, and the set's density (γ = 2.5; 2.0 gave false positives). Harness: dropped and misrouted lookups detected ≥ 0.994, false positives ≤ 0.007; a colluder root signing its own colluder leaf set detected 0.98 to 0.99. Wire: `RouteMessage` version 2 (flags, nonce, originator). Numbers: `docs/security/SECURE-DESIGN.md` "After P4". Redundant routing on failure is P5 |
+| One previous hop over its receipt budget drained the node-wide receipt budget, so honest originators got no receipts | `bf36eb08`, `c5e70684`, `f182e1f9` | The per-hop bucket is taken first; a request it rejects takes no node-wide token |
+| A node factory without a bind address bound to whatever the host name resolved to; with stale DNS no interface held that address and the node could not start | `ea6c4170`, `11bdc7fd`, `e530dd71` | Falls back to the first up, non-loopback, non-link-local IPv4 interface address (else loopback) and logs a warning; tests bind loopback or a real interface address (`rice.testing.LocalAddresses`) |
 
 ## Open security findings
 
@@ -104,6 +107,8 @@ None from the review. Known remaining limits (by design or not worth the change 
 - **pki test hang:** not reproduced in about 660 runs. The original log showed the forked test JVM stuck at shutdown after all tests passed; the suspect is Jazzer's agent attach. If it recurs, capture a `jstack` of the fork before the worktree is removed.
 - **Rendezvous/NAT and the handshake deadline:** these paths call `handshakeCompleted()` but have only unit coverage of it; watch the integration tests.
 - **Solicited join answers and the per-peer budget (P3):** a draft exemption for answers to a join this node asked for is in `.git/q4/logs/p3-peer-budgets/followup/solicited-join-exemption.diff` (local, not versioned). Not committed, because no test fails without it; apply it only with a red test.
+- **Secure lookup limits (P4):** a receipt goes to the originator the routed message names, so a hop can have receipts sent to a victim (bounded by the per-hop budget, 5 per second). The density test compares two 24-gap samples, so a colluder leaf set 5 times too sparse is missed about 1 to 2 % of the time; part 5's id-space monitor is the fix. Under churn 1 to 4 lookups per run end at a stale root with a valid receipt; no failure test can tell these.
+- **Flaky test:** `GlacierRetrieverTest.destroyingTheEnvironmentFailsARetrievalStillWaitingForFragments` reads `getNow(null)` right after `env.destroy()` and fails now and then; it should wait for the future.
 - **Simulator blind spot:** the direct simulator passes message objects, not bytes, so wire bugs show only in the socket-ring tests (`SocketRing`, `WireRoundTrip` in the pastry test-jar).
 
 ## How to work in this repo
@@ -125,5 +130,6 @@ None from the review. Known remaining limits (by design or not worth the change 
 - [x] Secure design P0 (adversarial harness, baseline in `rice.pastry.adversary`)
 - [x] Wave B for Glacier (response binding, fragment ids, key limits, 2026-11-29)
 - [x] Secure design P1 (hardened routing, 2026-11-29)
-- [ ] Secure design P4 to P9
+- [x] Secure design P4 (signed root receipt, density test, 2026-11-30)
+- [ ] Secure design P5 (constrained routing table, redundant routing), then P6; P8 can start now (it needs P4's `NodeSigner`); P7, P9
 - [ ] Wave E (privacy and metadata)
