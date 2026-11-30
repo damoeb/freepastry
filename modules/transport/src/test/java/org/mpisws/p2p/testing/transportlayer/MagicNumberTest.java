@@ -90,7 +90,7 @@ public class MagicNumberTest extends WireTest {
   public static void setUpBeforeClass() throws Exception {
     env = new Environment();
     logger = env.getLogManager().getLogger(MagicNumberTest.class, null);
-    InetAddress address = InetAddress.getLocalHost();
+    InetAddress address = InetAddress.getLoopbackAddress();
     int[] ports = FreePorts.freePorts(address, 4);
     alice = new MagicNumberTransportLayer<InetSocketAddress>(
         new WireTransportLayer(new InetSocketAddress(address,ports[0]),env, null)

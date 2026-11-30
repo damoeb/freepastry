@@ -97,7 +97,7 @@ public class ProfileFileTest {
     }
 
     final Environment env = new Environment();
-    InetAddress local = InetAddress.getLocalHost();
+    InetAddress local = InetAddress.getLoopbackAddress();
     final Logger logger = env.getLogManager().getLogger(ProfileFileTest.class, null);
     DefaultErrorHandler<InetSocketAddress> errorHandler = new DefaultErrorHandler<InetSocketAddress>(logger);
     final TimeSource time = env.getTimeSource();

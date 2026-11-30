@@ -95,7 +95,7 @@ public class WireSRTest extends TLTest<SourceRoute<InetSocketAddress>> {
     srFactory = new WireSourceRouteFactory();
     TLTest.setUpBeforeClass();
     logger = env.getLogManager().getLogger(MagicNumberTest.class, null);
-    InetAddress address = InetAddress.getLocalHost();
+    InetAddress address = InetAddress.getLoopbackAddress();
     int[] ports = FreePorts.freePorts(address, 3);
 
     alice = buildTL("alice", address, ports[0], env);
@@ -263,7 +263,7 @@ public class WireSRTest extends TLTest<SourceRoute<InetSocketAddress>> {
   @Override
   public SourceRoute<InetSocketAddress> getBogusIdentifier(SourceRoute<InetSocketAddress> local) throws IOException {
     return srFactory.getSourceRoute(local.getFirstHop(),
-        new InetSocketAddress(InetAddress.getLocalHost(), BOGUS_PORT));
+        new InetSocketAddress(InetAddress.getLoopbackAddress(), BOGUS_PORT));
   }
 
 }

@@ -39,7 +39,6 @@ package rice.p2p.multiring.testing;
 
 import java.io.IOException;
 import java.net.InetAddress;
-import java.net.UnknownHostException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -175,11 +174,7 @@ public class MultiringRegrTest {
   // ----- ATTEMPT TO LOAD LOCAL HOSTNAME -----
 
   static {
-    try {
-      BOOTSTRAP_HOST = InetAddress.getLocalHost().getHostName();
-    } catch (UnknownHostException e) {
-      System.out.println("Error determining local host: " + e);
-    }
+    BOOTSTRAP_HOST = InetAddress.getLoopbackAddress().getHostAddress();
   }
 
   public Environment environment;

@@ -94,7 +94,7 @@ public class AuthenticatorStoreTest {
     PeerReview<MyInetSocketAddress, MyInetSocketAddress> peerReview = new TestPeerReview(env, new AuthenticatorSerializer(HASH_LEN, SIGN_LEN));
     TestAuthenticatorStore store = new TestAuthenticatorStore(peerReview,false);
 
-    MyInetSocketAddress id = new MyInetSocketAddress(InetAddress.getLocalHost(), 6789);
+    MyInetSocketAddress id = new MyInetSocketAddress(InetAddress.getLoopbackAddress(), 6789);
 
     byte[] bytes = new byte[HASH_LEN];
     bytes[2] = 5;

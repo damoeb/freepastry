@@ -49,7 +49,7 @@ public class RapidRebind {
 
   public static void main(String[] args) throws IOException {
     Environment env = new Environment();
-    InetSocketAddress isa = new InetSocketAddress(InetAddress.getLocalHost(),9001);
+    InetSocketAddress isa = new InetSocketAddress(InetAddress.getLoopbackAddress(),9001);
     WireTransportLayer wtl = new WireTransportLayer(isa,env,null);
 
     boolean bindException = false;

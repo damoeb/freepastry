@@ -108,7 +108,7 @@ public class SRManagerTest extends TLTest<MultiInetSocketAddress> {
     srFactory = new MultiAddressSourceRouteFactory();
     TLTest.setUpBeforeClass();
     logger = env.getLogManager().getLogger(MagicNumberTest.class, null);
-    InetAddress address = InetAddress.getLocalHost();
+    InetAddress address = InetAddress.getLoopbackAddress();
     int[] ports = FreePorts.freePorts(address, 4);
     Parameters parameters = env.getParameters();
     timer = env.getSelectorManager().getTimer();
@@ -399,7 +399,7 @@ public class SRManagerTest extends TLTest<MultiInetSocketAddress> {
 
   @Override
   public MultiInetSocketAddress getBogusIdentifier(MultiInetSocketAddress local) throws IOException {
-    return new MultiInetSocketAddress(new InetSocketAddress(InetAddress.getLocalHost(), BOGUS_PORT));
+    return new MultiInetSocketAddress(new InetSocketAddress(InetAddress.getLoopbackAddress(), BOGUS_PORT));
   }
 
 }

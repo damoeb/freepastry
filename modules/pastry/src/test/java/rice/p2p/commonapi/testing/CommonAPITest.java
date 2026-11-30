@@ -621,14 +621,9 @@ public abstract class CommonAPITest {
 
     // ----- ATTEMPT TO LOAD LOCAL HOSTNAME -----
     if (!params.contains("commonapi_testing_bootstrap")) {
-      try {
-        InetAddress localHost = InetAddress.getLocalHost();
-        params.setInetSocketAddress("commonapi_testing_bootstrap",
-            new InetSocketAddress(localHost,
-                params.getInt("commonapi_testing_startPort")));
-      } catch (UnknownHostException e) {
-        System.err.println("Error determining local host: " + e);
-      }
+      params.setInetSocketAddress("commonapi_testing_bootstrap",
+          new InetSocketAddress(InetAddress.getLoopbackAddress(),
+              params.getInt("commonapi_testing_startPort")));
     }
 
     TimeSource timeSource;

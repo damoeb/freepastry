@@ -62,7 +62,7 @@ public class EpochTest extends TLTest<MultiInetSocketAddress>{
   public static void setUpBeforeClass() throws Exception {
     TLTest.setUpBeforeClass();
     logger = env.getLogManager().getLogger(MagicNumberTest.class, null);
-    InetAddress address = InetAddress.getLocalHost();
+    InetAddress address = InetAddress.getLoopbackAddress();
     int[] ports = FreePorts.freePorts(address, 2);
 
     alice = buildTL("alice", address, ports[0], env);
@@ -110,6 +110,6 @@ public class EpochTest extends TLTest<MultiInetSocketAddress>{
 
   @Override
   public MultiInetSocketAddress getBogusIdentifier(MultiInetSocketAddress local) throws IOException {
-    return new MultiInetSocketAddress(new InetSocketAddress(InetAddress.getLocalHost(), BOGUS_PORT));
+    return new MultiInetSocketAddress(new InetSocketAddress(InetAddress.getLoopbackAddress(), BOGUS_PORT));
   }
 }

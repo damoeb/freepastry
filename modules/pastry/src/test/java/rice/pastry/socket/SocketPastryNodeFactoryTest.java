@@ -18,12 +18,12 @@ import rice.pastry.PastryNode;
 import rice.pastry.PastryNodeListener;
 import rice.pastry.standard.RandomNodeIdFactory;
 import rice.selector.SelectorLoop;
+import rice.testing.LocalAddresses;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.junit.jupiter.api.Assumptions.assumeFalse;
 
 class SocketPastryNodeFactoryTest {
 
@@ -112,8 +112,7 @@ class SocketPastryNodeFactoryTest {
 
   @Test
   void secondNodeBootedToLoopbackReachesFirstNodeBoundToTheLocalAddress() throws Exception {
-    InetAddress bind = InetAddress.getLocalHost();
-    assumeFalse(bind.isLoopbackAddress(), "no non-loopback local address");
+    InetAddress bind = LocalAddresses.nonLoopbackIpv4OrSkip();
     int firstPort;
     int secondPort;
     try (ServerSocket a = new ServerSocket(0, 1, bind); ServerSocket b = new ServerSocket(0, 1, bind)) {
@@ -145,7 +144,7 @@ class SocketPastryNodeFactoryTest {
 
   @Test
   void bootToOwnLoopbackAddressOnAnotherInterfaceCreatesANewRing() throws Exception {
-    InetAddress bind = InetAddress.getLocalHost();
+    InetAddress bind = LocalAddresses.nonLoopbackIpv4OrSkip();
     int port;
     try (ServerSocket probe = new ServerSocket(0, 1, bind)) {
       port = probe.getLocalPort();

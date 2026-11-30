@@ -100,7 +100,7 @@ public class MemoryTest {
 
     NodeIdFactory nidFactory = new RandomNodeIdFactory(env);
 
-    InetAddress localAddress = InetAddress.getLocalHost();
+    InetAddress localAddress = InetAddress.getLoopbackAddress();
 
     PastryNodeFactory factory = new SocketPastryNodeFactory(nidFactory, localAddress, startPort, env);
 
