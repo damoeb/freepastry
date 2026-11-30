@@ -17,10 +17,15 @@ final class ReceiptBudget {
   }
 
   /**
+   * Takes one token from the bucket of the previous hop first, then one from the node-wide bucket, so a hop over its
+   * own budget cannot drain the node-wide budget that honest hops share. If the hop's token is taken but the
+   * node-wide bucket is empty, the hop's token stays spent.
+   *
    * @param previousHopId the hop that delivered the lookup, or null if it came from this node
    * @return whether a receipt may be sent
    */
   boolean tryTake(@Nullable Id previousHopId, long nowMillis) {
-    return nodeWide.tryTake(Boolean.TRUE, nowMillis) && (previousHopId == null || perHop.tryTake(previousHopId, nowMillis));
+    return (previousHopId == null || perHop.tryTake(previousHopId, nowMillis))
+        && nodeWide.tryTake(Boolean.TRUE, nowMillis);
   }
 }
