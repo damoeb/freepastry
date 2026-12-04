@@ -180,7 +180,8 @@ class SignedDeliveryRingTest {
   @Test
   @DisplayName("a replay within the window is dropped as a duplicate, and the application sees the message once")
   void replayIsDropped() throws Exception {
-    buildRing(true);
+    // a long window: the simulated clock of an idle ring runs ahead of the test, and a replay must not turn stale
+    buildRing(true, 3_600_000);
     Id key = Id.makeRandomId(env.getRandomSource());
     Probe root = rootProbe(key);
     SignedEnvelope genuine = capture(3, key, new Note(42));
