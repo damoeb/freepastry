@@ -14,6 +14,7 @@ import rice.environment.EnvironmentDestroyedException;
 import rice.environment.Environment;
 import rice.environment.time.simulated.DirectTimeSource;
 import rice.p2p.commonapi.NodeHandle;
+import rice.p2p.glacier.Fragment;
 import rice.p2p.glacier.FragmentKey;
 import rice.p2p.glacier.GlacierException;
 import rice.p2p.glacier.VersionKey;
@@ -95,6 +96,18 @@ class GlacierRetrieverTest {
 
     assertFalse(trafficShaper.isPending(key), "the shaper did not release the job");
     assertTrue(fetchWasSent(), "no fetch was sent to the primary holder");
+  }
+
+  @Test
+  void aSecondRetrievalOfAQueuedFragmentFailsInsteadOfNeverCompleting() {
+    CompletableFuture<Fragment> first = testObj.rateLimitedRetrieveFragment(key, manifest, GlacierTags.SYNC_FETCH);
+
+    CompletableFuture<Fragment> second = testObj.rateLimitedRetrieveFragment(key, manifest, GlacierTags.SYNC_FETCH);
+
+    assertTrue(second.isCompletedExceptionally(), "the second request never settles");
+    assertInstanceOf(GlacierException.class, Futures.unwrap(second.handle((_, thrown) -> thrown).getNow(null)));
+    assertFalse(first.isDone(), "the queued retrieval must go on");
+    assertTrue(trafficShaper.isPending(key));
   }
 
   @Test
