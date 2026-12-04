@@ -60,6 +60,8 @@ class ConstrainedRingTest {
     env.getParameters().setLong("pastry_secure_crt_sweep_millis", 5000);
     // a lookup whose next hop is suspected is rerouted, which takes seconds of simulated time: allow for it
     env.getParameters().setLong("pastry_secure_receipt_timeout_millis", 60000);
+    // a copy that gets no receipt waits that long, and the statements after it wait that long again
+    env.getParameters().setLong("pastry_secure_lookup_timeout_millis", 150000);
     DirectPastryNodeFactory factory = new DirectPastryNodeFactory(new RandomNodeIdFactory(env),
         new EuclideanNetwork<DirectNodeHandle, RawMessage>(env), env);
     for (int i = 0; i < NODES; i++) {

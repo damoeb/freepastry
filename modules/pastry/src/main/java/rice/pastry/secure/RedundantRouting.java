@@ -41,9 +41,20 @@ public final class RedundantRouting implements SecureLookup {
       if (lookupTimeoutMillis <= 0) throw new IllegalArgumentException("pastry_secure_lookup_timeout_millis must be positive");
     }
 
+    /**
+     * @throws IllegalArgumentException if {@code pastry_secure_lookup_timeout_millis} is shorter than two {@code
+     *     pastry_secure_receipt_timeout_millis}: the copies wait that long for a receipt and the roots that answered
+     *     wait that long again for a statement, and a lookup timeout that expires first fails the whole lookup because
+     *     one copy was dropped
+     */
     public static Config fromParameters(Parameters parameters) {
-      return new Config(parameters.getInt("pastry_secure_redundancy"),
-          parameters.getLong("pastry_secure_lookup_timeout_millis"));
+      long lookupTimeoutMillis = parameters.getLong("pastry_secure_lookup_timeout_millis");
+      long receiptTimeoutMillis = parameters.getLong("pastry_secure_receipt_timeout_millis");
+      if (lookupTimeoutMillis < 2 * receiptTimeoutMillis) {
+        throw new IllegalArgumentException("pastry_secure_lookup_timeout_millis (" + lookupTimeoutMillis
+            + ") must be at least twice pastry_secure_receipt_timeout_millis (" + receiptTimeoutMillis + ")");
+      }
+      return new Config(parameters.getInt("pastry_secure_redundancy"), lookupTimeoutMillis);
     }
   }
 
