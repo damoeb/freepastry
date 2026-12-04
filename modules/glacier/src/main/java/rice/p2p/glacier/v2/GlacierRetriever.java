@@ -606,14 +606,14 @@ final class GlacierRetriever {
    * Retrieves one fragment once the traffic shaper lets it.
    *
    * @return as {@link #retrieveFragment}, and failed with a GlacierException if a newer request for the same key
-   *     displaced this one in the traffic shaper; never completes if the fragment is already being retrieved (that
-   *     retrieval goes on)
+   *     displaced this one in the traffic shaper; also failed with a GlacierException at once if the fragment is
+   *     already queued (that retrieval goes on, and its caller gets the fragment)
    */
   CompletableFuture<Fragment> rateLimitedRetrieveFragment(final FragmentKey key, final Manifest manifest, final char tag) {
     logger.debug("rateLimitedRetrieveFragment({})", key);
     if (trafficShaper.isPending(key)) {
-      logger.debug("Fragment is already being retrieved -- discarding request");
-      return new CompletableFuture<Fragment>();
+      logger.debug("Fragment is already being retrieved -- rejecting request");
+      return CompletableFuture.failedFuture(new GlacierException("Fragment "+key+" is already being retrieved"));
     }
 
     logger.debug("Added pending job: retrieveFragment({})", key);
