@@ -2,6 +2,7 @@ package rice.p2p.glacier.v2;
 
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -25,6 +26,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class GlacierRetrieverTest {
   private static final int NUM_FRAGMENTS = 4;
+  /** destroy() fails pending futures on the selector thread, so the failure arrives shortly after it returns. */
+  private static final long DESTROY_TIMEOUT_SECONDS = 10;
   private static final Logger LOGGER = LoggerFactory.getLogger(GlacierRetrieverTest.class);
 
   private Environment env;
@@ -95,13 +98,13 @@ class GlacierRetrieverTest {
   }
 
   @Test
-  void destroyingTheEnvironmentFailsARetrievalStillWaitingForFragments() {
+  void destroyingTheEnvironmentFailsARetrievalStillWaitingForFragments() throws Exception {
     CompletableFuture<rice.p2p.past.PastContent> retrieval = testObj.retrieveObject(key.versionKey(), manifest, true, GlacierTags.LOOKUP);
     assertFalse(retrieval.isDone());
 
     env.destroy();
 
-    Throwable failure = retrieval.handle((_, thrown) -> thrown).getNow(null);
+    Throwable failure = retrieval.handle((_, thrown) -> thrown).get(DESTROY_TIMEOUT_SECONDS, TimeUnit.SECONDS);
     assertInstanceOf(EnvironmentDestroyedException.class, Futures.unwrap(failure));
   }
 }
