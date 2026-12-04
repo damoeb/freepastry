@@ -335,7 +335,7 @@ public class ReplicationImpl implements Replication, Application, Destructible {
     switch (replicationMessage) {
       case RequestMessage rm -> {
 
-        // a request without ranges gets no answer, as with the MultiContinuation of zero results this replaces
+        // a request without ranges gets no answer
         if (rm.getRanges().length == 0) return;
 
         List<CompletableFuture<IdSet>> scans = new ArrayList<CompletableFuture<IdSet>>(rm.getRanges().length);
