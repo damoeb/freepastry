@@ -247,6 +247,29 @@ class ConsistentJoinProtocolStateTest {
   }
 
   @Test
+  @DisplayName("a retry tick that arrives after the retry timer was stopped is ignored")
+  void staleRetryTickIsIgnored() throws Exception {
+    startProbing();
+    for (NodeHandle member : new ArrayList<>(onSelector(() -> protocol.whoDoWeNeedAResponseFrom()))) {
+      answer(member);
+    }
+    assertNull(onSelector(() -> protocol.retryTask), "the retry timer is stopped with the handover");
+    onSelector(() -> {
+      local.setReady();
+      return null;
+    });
+    int probeCount = probesSent.size();
+
+    onSelector(() -> {
+      protocol.receiveMessage(new ConsistentJoinProtocol.RequestFromEveryoneMsg(protocol.getAddress()));
+      return null;
+    });
+
+    assertEquals(probeCount, probesSent.size());
+    assertEquals(1, nextReadyStrategy.startCount);
+  }
+
+  @Test
   @DisplayName("a node that is ready already does not hand over again when its leaf set answered after a stall")
   void noHandoverWhenTheNodeIsReadyAlready() throws Exception {
     onSelector(() -> {
