@@ -377,6 +377,18 @@ public class Id implements rice.p2p.commonapi.Id, RawSerializable {
 
 
   /**
+   * @param i which digit to set, 0 is the least significant
+   * @param value the new value of the digit, in [0, 2^bitsPerDigit)
+   * @param bitsPerDigit which power of 2 is the base
+   * @return this id with digit {@code i} replaced and every other digit unchanged
+   */
+  public Id withDigit(int i, int value, int bitsPerDigit) {
+    Id result = new Id(Id);
+    result.setDigit(i, value, bitsPerDigit);
+    return build(result.Id);
+  }
+
+  /**
    * produces a set of ids (keys) that are evenly distributed around the id ring. One invocation
    * produces the i-th member of a set of size num. The set is evenly distributed around the ring,
    * with an offset given by this Id. The set is useful for constructing, for instance, Scribe trees

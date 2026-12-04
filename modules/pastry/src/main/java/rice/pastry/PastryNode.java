@@ -84,6 +84,7 @@ import rice.pastry.messaging.PastryRawMessage;
 import rice.pastry.routing.InitiateRouteSetMaintenance;
 import rice.pastry.routing.RouteSetProtocol;
 import rice.pastry.routing.Router;
+import rice.pastry.secure.ConstrainedRoutingTable;
 import rice.pastry.secure.SecureRouting;
 import rice.pastry.routing.RoutingTable;
 import rice.pastry.transport.DefaultPastryMessageReceipt;
@@ -220,6 +221,22 @@ public class PastryNode implements
   /** Installs the secure routing service; called by the node factory. */
   public void setSecureRouting(SecureRouting secureRouting) {
     this.secureRouting = secureRouting;
+  }
+
+  /** secure routing (design 2c): null unless the node was built with a constrained routing table */
+  private @Nullable ConstrainedRoutingTable constrainedRoutingTable;
+
+  /**
+   * @return the constrained routing table of this node, through which the redundant copies of secure lookups are routed
+   *     (design 2c), or null if the node was built without one
+   */
+  public @Nullable ConstrainedRoutingTable getConstrainedRoutingTable() {
+    return constrainedRoutingTable;
+  }
+
+  /** Installs the constrained routing table; called by the node factory. */
+  public void setConstrainedRoutingTable(ConstrainedRoutingTable constrainedRoutingTable) {
+    this.constrainedRoutingTable = constrainedRoutingTable;
   }
 
   public void boot(Object o) {

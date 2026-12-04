@@ -57,6 +57,26 @@ pastry_signed_certificate_cache_size = 1024
 # the sender repeats its certificate to a key at least this often: the receiver of a key may change with the ring
 pastry_signed_certificate_resend_millis = 60000
 
+# constrained routing table (secure design 2c): beside the proximity table, entry (row, column) is the node closest to
+# the point p(row, column) (the own id with that digit replaced), found by secure lookups and verified by signed
+# neighbour statements. Only redundant copies of secure lookups route through it. Always on in certified mode;
+# plain mode turns it on here (it needs pastry_secure_routing)
+pastry_secure_crt = false
+# a random fraction of the slots is looked up again this often, to follow churn
+pastry_secure_crt_refresh_millis = 3600000
+pastry_secure_crt_refresh_fraction = 0.25
+# lookups and neighbour requests that fill and verify slots, per second (spreads the fill after a join)
+pastry_secure_crt_fill_rate_per_second = 2
+# the fill starts this long after the node is ready, so the leaf set has settled
+pastry_secure_crt_start_delay_millis = 60000
+# dead and empty slots are queued for a new lookup this often
+pastry_secure_crt_sweep_millis = 60000
+
+# redundant routing (secure design 2d): copies of a lookup, each started at a different leaf set member and routed
+# through the constrained tables; a replica set or root lookup that is not done in the timeout fails
+pastry_secure_redundancy = 4
+pastry_secure_lookup_timeout_millis = 15000
+
 # leafset size
 pastry_lSetSize = 24
 

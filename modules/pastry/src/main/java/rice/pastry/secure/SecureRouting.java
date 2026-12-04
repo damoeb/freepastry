@@ -20,6 +20,7 @@ import rice.pastry.client.PastryAppl;
 import rice.pastry.messaging.Message;
 import rice.pastry.messaging.PastryMessageDeserializer;
 import rice.pastry.routing.RouteMessage;
+import rice.pastry.routing.SendOptions;
 
 /**
  * Secure routing at one node (design 2b): the routing failure test of the lookups this node originates, and the root
@@ -76,12 +77,28 @@ public class SecureRouting extends PastryAppl {
     }
   }
 
+  /** a neighbour statement that waits for its answer */
+  private static final class PendingNeighbours {
+    final Id key;
+    final NodeHandle target;
+    final CompletableFuture<VerifiedNeighbours> future = new CompletableFuture<>();
+    final rice.selector.TimerTask timeout;
+
+    PendingNeighbours(Id key, NodeHandle target, rice.selector.TimerTask timeout) {
+      this.key = key;
+      this.target = target;
+      this.timeout = timeout;
+    }
+  }
+
   private final NodeSigner signer;
   private final RandomSource random;
   private final Config config;
   private final IdSpaceMonitor monitor;
   private final ReceiptBudget receiptBudget;
   private final Map<Long, Pending> pending = new LinkedHashMap<>();
+  private final Map<Long, PendingNeighbours> pendingNeighbours = new LinkedHashMap<>();
+  private @Nullable RedundantRouting redundantRouting;
   private final List<Consumer<LookupVerdict>> listeners = new ArrayList<>();
   private int refusedReceipts;
   private int ignoredReceipts;
@@ -115,8 +132,16 @@ public class SecureRouting extends PastryAppl {
       if (messageType == null) throw new IOException("Unknown message type " + type + " for " + getClass().getName());
       return switch (messageType) {
         case ROOT_RECEIPT -> RootReceipt.build(buf, pn);
+        case LOOKUP_PROBE -> LookupProbe.build(buf);
+        case REQUEST_NEIGHBOURS -> RequestNeighbours.build(buf, pn);
+        case SIGNED_NEIGHBOURS -> SignedNeighbours.build(buf, pn);
       };
     }
+  }
+
+  /** @return the random source of lookup nonces, for other secure services */
+  RandomSource random() {
+    return random;
   }
 
   /** @return the signer of this node, for other secure services */
@@ -177,10 +202,16 @@ public class SecureRouting extends PastryAppl {
 
   private void complete(long nonce, RoutingFailureTest.Outcome outcome, @Nullable NodeHandle root,
       double receiptSpacing) {
+    complete(nonce, outcome, root, receiptSpacing, List.of());
+  }
+
+  private void complete(long nonce, RoutingFailureTest.Outcome outcome, @Nullable NodeHandle root,
+      double receiptSpacing, List<Id> leafSetIds) {
     Pending lookup = pending.remove(nonce);
     if (lookup == null) return;
     lookup.timeout.cancel();
-    LookupVerdict verdict = new LookupVerdict(lookup.key, nonce, outcome, root, receiptSpacing, monitor.meanSpacing());
+    LookupVerdict verdict = new LookupVerdict(lookup.key, nonce, outcome, root, receiptSpacing, monitor.meanSpacing(),
+        leafSetIds);
     lookup.future.complete(verdict);
     for (Consumer<LookupVerdict> listener : List.copyOf(listeners)) {
       try {
@@ -193,10 +224,18 @@ public class SecureRouting extends PastryAppl {
 
   @Override
   public void messageForApplication(Message msg) {
-    if (!(msg instanceof RootReceipt receipt)) {
-      // the deserializer of this address only reads receipts, so only a local caller gets here
-      throw new IllegalStateException("SecureRouting: received message is of unknown type: " + msg);
+    switch (msg) {
+      case RootReceipt receipt -> receiptArrived(receipt);
+      case RequestNeighbours request -> answerNeighbours(request);
+      case SignedNeighbours statement -> statementArrived(statement);
+      case LookupProbe probe -> logger.trace("Ignoring {}: the receipt of the root is the answer", probe);
+      default ->
+        // the deserializer of this address only reads these, so only a local caller gets here
+        throw new IllegalStateException("SecureRouting: received message is of unknown type: " + msg);
     }
+  }
+
+  private void receiptArrived(RootReceipt receipt) {
     Pending lookup = pending.get(receipt.nonce());
     if (lookup == null) {
       logger.trace("Ignoring {}: no lookup waits for it", receipt);
@@ -213,7 +252,142 @@ public class SecureRouting extends PastryAppl {
           .log("Ignoring {}: {}", receipt, outcome);
       return;
     }
-    complete(receipt.nonce(), outcome, receipt.root(), DensityTest.meanSpacing(receipt.leafSetIds()));
+    complete(receipt.nonce(), outcome, receipt.root(), DensityTest.meanSpacing(receipt.leafSetIds()),
+        receipt.leafSetIds());
+  }
+
+  // ----- lookups for their own sake: constrained table and redundant routing -----
+
+  /**
+   * Looks up the root of {@code key} as a secure lookup that carries no application message, starting at {@code
+   * firstHop} if given.
+   *
+   * @param firstHop the node to hand the lookup to, which then routes it (a redundant copy goes through that node's
+   *     constrained table); null to route it from here
+   * @param isRedundantCopy whether the lookup is one of the redundant copies, routed through constrained tables only
+   * @return the verdict of the failure test; its {@link LookupVerdict#root()} is the root if the test passed
+   */
+  public CompletableFuture<LookupVerdict> lookupRoot(Id key, @Nullable NodeHandle firstHop, boolean isRedundantCopy) {
+    RouteMessage message = new RouteMessage(key, new LookupProbe(), firstHop, new SendOptions(),
+        thePastryNode.getConfig().routeMsgVersion());
+    message.setPrevNode(thePastryNode.getLocalHandle());
+    message.getOptions().setRedundantCopy(isRedundantCopy);
+    message.setTransportLayerOptions(options);
+    CompletableFuture<LookupVerdict> verdict = beginLookup(message);
+    thePastryNode.getRouter().route(message);
+    return verdict;
+  }
+
+  /** @return the redundant routing service of this node, the {@link rice.p2p.commonapi.SecureLookup} of its endpoints */
+  public RedundantRouting redundantRouting() {
+    RedundantRouting routing = redundantRouting;
+    if (routing == null) {
+      routing = new RedundantRouting(thePastryNode, this,
+          RedundantRouting.Config.fromParameters(thePastryNode.getEnvironment().getParameters()));
+      redundantRouting = routing;
+    }
+    return routing;
+  }
+
+  /**
+   * Asks {@code target} for its signed statement of the leaf set around {@code key} and runs the routing failure test
+   * on it: the node must be the closest of its leaf set to {@code key}, the set must be in ring order and pass the
+   * density test. A request to this node is answered from its own leaf set, without a signature.
+   *
+   * @return the checked statement; its outcome is {@link RoutingFailureTest.Outcome#TIMEOUT} if no valid answer came in
+   *     time, {@code pastry_secure_receipt_timeout_millis}
+   */
+  public CompletableFuture<VerifiedNeighbours> requestNeighbours(NodeHandle target, Id key) {
+    if (target.getNodeId().equals(thePastryNode.getNodeId())) {
+      List<NodeHandle> own = receiptLeafSet(key);
+      return CompletableFuture.completedFuture(
+          new VerifiedNeighbours(RoutingFailureTest.Outcome.PASSED, thePastryNode.getLocalHandle(), own));
+    }
+    long nonce = random.nextLong();
+    while (pending.containsKey(nonce) || pendingNeighbours.containsKey(nonce)) nonce = random.nextLong();
+    final long requestNonce = nonce;
+    if (pendingNeighbours.size() >= config.maxPendingLookups()) {
+      completeNeighbours(pendingNeighbours.keySet().iterator().next(), RoutingFailureTest.Outcome.TIMEOUT, List.of());
+    }
+    rice.selector.TimerTask timeout = new rice.selector.TimerTask() {
+      @Override
+      public void run() {
+        completeNeighbours(requestNonce, RoutingFailureTest.Outcome.TIMEOUT, List.of());
+      }
+    };
+    PendingNeighbours request = new PendingNeighbours(key, target, timeout);
+    pendingNeighbours.put(requestNonce, request);
+    thePastryNode.getEnvironment().getSelectorManager().schedule(timeout, config.receiptTimeoutMillis());
+    thePastryNode.send(target, new RequestNeighbours(key, requestNonce, thePastryNode.getLocalHandle()), null, options);
+    return request.future;
+  }
+
+  private void completeNeighbours(long nonce, RoutingFailureTest.Outcome outcome, List<NodeHandle> leafSet) {
+    PendingNeighbours request = pendingNeighbours.remove(nonce);
+    if (request == null) return;
+    request.timeout.cancel();
+    request.future.complete(new VerifiedNeighbours(outcome, request.target, leafSet));
+  }
+
+  private void statementArrived(SignedNeighbours statement) {
+    PendingNeighbours request = pendingNeighbours.get(statement.nonce());
+    if (request == null) {
+      logger.trace("Ignoring {}: nobody waits for it", statement);
+      return;
+    }
+    // only the node that was asked may answer
+    boolean isFromTarget = statement.root().getNodeId().equals(request.target.getNodeId());
+    long nowMillis = thePastryNode.getEnvironment().getTimeSource().currentTimeMillis();
+    RoutingFailureTest.Outcome outcome = isFromTarget
+        ? RoutingFailureTest.check(statement.asReceipt(), request.key, statement.nonce(), thePastryNode.getNodeId(),
+            signer, monitor.meanSpacing(), config.gamma(), nowMillis)
+        : RoutingFailureTest.Outcome.MISMATCH;
+    if (outcome == RoutingFailureTest.Outcome.BAD_SIGNATURE || outcome == RoutingFailureTest.Outcome.MISMATCH) {
+      ignoredReceipts++;
+      thePastryNode.getEnvironment().getLogRateLimiter().at(logger, Level.INFO, "secure.bad-statement")
+          .log("Ignoring {}: {}", statement, outcome);
+      return;
+    }
+    completeNeighbours(statement.nonce(), outcome, statement.leafSet());
+  }
+
+  /**
+   * The root side of {@link #requestNeighbours}: signs the leaf set around the key, within the receipt budget of the
+   * requester.
+   */
+  @SuppressWarnings("FutureReturnValueIgnored") // the callback handles the failure
+  private void answerNeighbours(RequestNeighbours request) {
+    NodeHandle requester = request.requester();
+    NodeHandle sender = thePastryNode.getDispatchingSender();
+    if (!thePastryNode.acceptsNamedSender(requester, sender != null ? sender : requester)) return;
+    if (!isAnsweringNeighbourRequests(request.key())) return;
+    long nowMillis = thePastryNode.getEnvironment().getTimeSource().currentTimeMillis();
+    if (!receiptBudget.tryTake(requester.getNodeId(), nowMillis)) {
+      refusedReceipts++;
+      thePastryNode.getEnvironment().getLogRateLimiter().at(logger, Level.INFO, "secure.receipt-budget")
+          .log("No statement for {}: over the receipt budget", request);
+      return;
+    }
+    Id key = request.key();
+    long nonce = request.nonce();
+    List<NodeHandle> leafSet = receiptLeafSet(key);
+    List<Id> ids = new ArrayList<>(leafSet.size());
+    for (NodeHandle handle : leafSet) ids.add(handle.getNodeId());
+    NodeHandle root = thePastryNode.getLocalHandle();
+    byte[] signed = RootReceipt.signedBytes(key, nonce, root.getNodeId(), requester.getNodeId(), ids, nowMillis);
+    thePastryNode.process(() -> signer.sign(signed)).whenComplete((signature, failure) -> {
+      if (failure != null) {
+        logger.warn("Could not sign a statement for {}", request, failure);
+        return;
+      }
+      thePastryNode.send(requester, new SignedNeighbours(key, nonce, root, requester.getNodeId(), leafSet, nowMillis,
+          signer.credentials(), signature), null, options);
+    });
+  }
+
+  /** @return whether this node answers {@link RequestNeighbours}; a hook for tests of dishonest nodes */
+  protected boolean isAnsweringNeighbourRequests(Id key) {
+    return true;
   }
 
   // ----- root -----
@@ -259,6 +433,13 @@ public class SecureRouting extends PastryAppl {
 
   /** @return the leaf set ids for the receipt of {@code key}; a hook for tests of dishonest nodes */
   protected List<Id> receiptLeafSetIds(Id key) {
-    return IdSpaceMonitor.ringOrder(thePastryNode.getLeafSet(), key);
+    List<Id> ids = new ArrayList<>();
+    for (NodeHandle handle : receiptLeafSet(key)) ids.add(handle.getNodeId());
+    return ids;
+  }
+
+  /** @return the leaf set handles for a statement about {@code key}, in ring order; a hook for tests of dishonest nodes */
+  protected List<NodeHandle> receiptLeafSet(Id key) {
+    return IdSpaceMonitor.ringOrderHandles(thePastryNode.getLeafSet(), key);
   }
 }

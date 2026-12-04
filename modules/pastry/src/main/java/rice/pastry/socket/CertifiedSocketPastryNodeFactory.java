@@ -130,6 +130,12 @@ public class CertifiedSocketPastryNodeFactory extends SocketPastryNodeFactory {
     return true;
   }
 
+  /** Certified mode always has a constrained routing table (design 2c) for the redundant copies of secure lookups. */
+  @Override
+  protected boolean isConstrainedTableEnabled() {
+    return true;
+  }
+
   /** Signs with the key and certificate of the key store the TLS layer uses. */
   @Override
   protected NodeSigner getNodeSigner(PastryNode pn) {

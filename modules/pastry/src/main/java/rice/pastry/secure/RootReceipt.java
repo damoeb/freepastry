@@ -161,12 +161,12 @@ public final class RootReceipt extends PastryRawMessage {
     return new RootReceipt(key, nonce, root, originatorId, ids, timestampMillis, credentials, signature);
   }
 
-  private static void writeBytes(OutputBuffer buf, byte[] bytes) throws IOException {
+  static void writeBytes(OutputBuffer buf, byte[] bytes) throws IOException {
     buf.writeShort((short) bytes.length);
     buf.write(bytes, 0, bytes.length);
   }
 
-  private static byte[] readBytes(InputBuffer buf, int maximum) throws IOException {
+  static byte[] readBytes(InputBuffer buf, int maximum) throws IOException {
     int length = buf.readShort();
     if (length < 0 || length > maximum) throw new IOException("RootReceipt field of " + length + " bytes");
     byte[] bytes = new byte[length];

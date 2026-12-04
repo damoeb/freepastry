@@ -75,6 +75,7 @@ import rice.pastry.leafset.LeafSet;
 import rice.pastry.routing.RouteMessageNotification;
 import rice.pastry.routing.RouteSet;
 import rice.pastry.routing.SendOptions;
+import rice.p2p.commonapi.SecureLookup;
 import rice.pastry.secure.LookupVerdict;
 import rice.pastry.secure.SecureRouting;
 import rice.pastry.secure.SignedDelivery;
@@ -303,6 +304,19 @@ public class PastryEndpoint extends PastryAppl implements Endpoint {
     CompletableFuture<LookupVerdict> verdict = new CompletableFuture<>();
     routeHelper(key, endpointMessage, hint, null, null, verdict);
     return verdict;
+  }
+
+  /**
+   * The lookups that verify their roots and route redundantly (design 2d): the replica set of a key from signed
+   * receipts, and the root with a redundant retry when the cheap lookup fails the routing failure test.
+   *
+   * @return the lookups of this node; a node without secure routing (plain mode without
+   *     {@code pastry_secure_routing}) gets one that fails every request with an {@link UnsupportedOperationException}
+   */
+  @Override
+  public SecureLookup secureLookup() {
+    SecureRouting secureRouting = thePastryNode.getSecureRouting();
+    return secureRouting == null ? SecureLookup.unsupported() : secureRouting.redundantRouting();
   }
 
   /**

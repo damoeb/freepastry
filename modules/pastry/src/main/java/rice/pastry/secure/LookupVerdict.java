@@ -1,5 +1,6 @@
 package rice.pastry.secure;
 
+import java.util.List;
 import org.jspecify.annotations.Nullable;
 import rice.pastry.Id;
 import rice.pastry.NodeHandle;
@@ -13,9 +14,14 @@ import rice.pastry.NodeHandle;
  * @param root the node whose receipt was checked, or null if none arrived
  * @param receiptSpacing the mean id spacing of the receipt's leaf set as a fraction of the ring, NaN if there was no receipt
  * @param ownSpacing the originator's own estimate, NaN if it could not say
+ * @param leafSetIds the ids of the receipt's leaf set in ring order, empty if no receipt was checked
  */
 public record LookupVerdict(Id key, long nonce, RoutingFailureTest.Outcome outcome, @Nullable NodeHandle root,
-    double receiptSpacing, double ownSpacing) {
+    double receiptSpacing, double ownSpacing, List<Id> leafSetIds) {
+
+  public LookupVerdict {
+    leafSetIds = List.copyOf(leafSetIds);
+  }
 
   /** @return true if the lookup reached the root of its key, as far as the failure test can tell */
   public boolean isPassed() {

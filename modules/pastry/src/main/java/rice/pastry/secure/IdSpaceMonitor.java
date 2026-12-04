@@ -2,9 +2,9 @@ package rice.pastry.secure;
 
 import java.util.ArrayList;
 import java.util.Comparator;
-import java.util.HashSet;
+import java.util.HashMap;
 import java.util.List;
-import java.util.Set;
+import java.util.Map;
 import rice.pastry.Id;
 import rice.pastry.NodeHandle;
 import rice.pastry.leafset.LeafSet;
@@ -28,6 +28,14 @@ public final class IdSpaceMonitor {
   }
 
   /**
+   * @return the estimated number of nodes in the ring (one over the mean spacing), or NaN if the leaf set is too small
+   *     to say
+   */
+  public double estimatedNodeCount() {
+    return 1.0 / meanSpacing();
+  }
+
+  /**
    * The ids of a leaf set, in ring order from the counter-clockwise end to the clockwise end, the owner included.
    *
    * <p>If the leaf set overlaps (a ring smaller than the leaf set) every node of the ring is named once, starting
@@ -38,19 +46,27 @@ public final class IdSpaceMonitor {
    */
   public static List<Id> ringOrder(LeafSet leafSet, Id key) {
     List<Id> ids = new ArrayList<>();
+    for (NodeHandle handle : ringOrderHandles(leafSet, key)) ids.add(handle.getNodeId());
+    return ids;
+  }
+
+  /** As {@link #ringOrder}, the handles instead of their ids. */
+  public static List<NodeHandle> ringOrderHandles(LeafSet leafSet, Id key) {
+    List<NodeHandle> handles = new ArrayList<>();
     if (!leafSet.overlaps()) {
       for (int index = -leafSet.counterClockwiseSize(); index <= leafSet.clockwiseSize(); index++) {
-        ids.add(leafSet.get(index).getNodeId());
+        handles.add(leafSet.get(index));
       }
-      return ids;
+      return handles;
     }
-    Set<Id> distinct = new HashSet<>();
-    distinct.add(leafSet.get(0).getNodeId());
-    for (NodeHandle handle : leafSet.getUniqueSet()) distinct.add(handle.getNodeId());
-    ids.addAll(distinct);
-    ids.sort(Comparator.comparing((Id id) -> DensityTest.clockwiseDistance(key, id)));
+    Map<Id, NodeHandle> distinct = new HashMap<>();
+    NodeHandle self = leafSet.get(0);
+    distinct.put(self.getNodeId(), self);
+    for (NodeHandle handle : leafSet.getUniqueSet()) distinct.putIfAbsent(handle.getNodeId(), handle);
+    handles.addAll(distinct.values());
+    handles.sort(Comparator.comparing((NodeHandle handle) -> DensityTest.clockwiseDistance(key, handle.getNodeId())));
     // the last id in clockwise order from the key is the one counter-clockwise of it: it starts the arc
-    ids.add(0, ids.remove(ids.size() - 1));
-    return ids;
+    handles.add(0, handles.remove(handles.size() - 1));
+    return handles;
   }
 }

@@ -244,7 +244,7 @@ public class StandardRouter extends PastryAppl implements Router {
       // don't return, we want to check for routing table hole
     } else {
       msg.getOptions().setRerouteIfSuspected(true);
-      Iterator<NodeHandle> i = getBestRoutingCandidates(target);
+      Iterator<NodeHandle> i = getBestRoutingCandidates(msg, target);
 
       // the next hop
       NodeHandle nextHop = routerStrategy.pickNextHop(msg, i);
@@ -271,9 +271,6 @@ public class StandardRouter extends PastryAppl implements Router {
 
   @Override
   public Iterator<NodeHandle> getBestRoutingCandidates(final Id target) {
-    int cwSize = thePastryNode.getLeafSet().clockwiseSize();
-    int ccwSize = thePastryNode.getLeafSet().counterClockwiseSize();
-
     int lsPos = thePastryNode.getLeafSet().mostSimilar(target);
 
     if (lsPos == 0) {
@@ -281,12 +278,29 @@ public class StandardRouter extends PastryAppl implements Router {
       return Collections.singleton(thePastryNode.getLocalHandle()).iterator();
     }
 
-    boolean leafSetOnly = false;
-    if ((lsPos > 0 &&  (lsPos < cwSize || !thePastryNode.getLeafSet().get(lsPos).getNodeId().clockwise(target)))
-     || (lsPos < 0 && (-lsPos < ccwSize || thePastryNode.getLeafSet().get(lsPos).getNodeId().clockwise(target)))) {
-      leafSetOnly = true;
-    }
-    return getBestRoutingCandidates(target, lsPos, leafSetOnly);
+    return getBestRoutingCandidates(target, lsPos, isWithinLeafSetRange(target, lsPos));
+  }
+
+  /**
+   * The candidates for the next hop of {@code msg}; a router with several routing tables chooses the table by the
+   * message (the secure router sends redundant copies through the constrained table).
+   *
+   * @param msg the message being routed here
+   * @param target its key
+   */
+  protected Iterator<NodeHandle> getBestRoutingCandidates(RouteMessage msg, Id target) {
+    return getBestRoutingCandidates(target);
+  }
+
+  /**
+   * @param lsPos the leaf set position of the node closest to {@code target}, not 0
+   * @return whether the leaf set alone decides the next hop: {@code target} lies within its range
+   */
+  protected boolean isWithinLeafSetRange(Id target, int lsPos) {
+    int cwSize = thePastryNode.getLeafSet().clockwiseSize();
+    int ccwSize = thePastryNode.getLeafSet().counterClockwiseSize();
+    return (lsPos > 0 && (lsPos < cwSize || !thePastryNode.getLeafSet().get(lsPos).getNodeId().clockwise(target)))
+        || (lsPos < 0 && (-lsPos < ccwSize || thePastryNode.getLeafSet().get(lsPos).getNodeId().clockwise(target)));
   }
 
   protected Iterator<NodeHandle> getBestRoutingCandidates(final Id target, final int lsPos, boolean leafSetOnly) {

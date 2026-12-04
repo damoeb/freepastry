@@ -6,7 +6,13 @@ import rice.p2p.commonapi.rawserialization.MessageTypeIndex;
 /** The type ids of the messages at {@link SecureRoutingAddress}. */
 public enum SecureMessageType implements MessageTypeId {
   /** {@link RootReceipt} */
-  ROOT_RECEIPT(1);
+  ROOT_RECEIPT(1),
+  /** {@link LookupProbe} */
+  LOOKUP_PROBE(2),
+  /** {@link RequestNeighbours} */
+  REQUEST_NEIGHBOURS(3),
+  /** {@link SignedNeighbours} */
+  SIGNED_NEIGHBOURS(4);
 
   private static final MessageTypeIndex<SecureMessageType> INDEX = MessageTypeIndex.of(values());
 

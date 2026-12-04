@@ -54,7 +54,8 @@ public class RandomizedRouterStrategy implements RouterStrategy {
     Id target = msg.getTarget();
     RouteSet best = target == null ? null : localNode.getRoutingTable().getBestEntry(target);
     // the router hands out the best slot's entries first exactly when it routes through the routing table
-    if (best != null && best.getIndex(first) >= 0) {
+    // a redundant copy is routed through the constrained table: no draw among the proximity table's entries
+    if (!msg.getOptions().isRedundantCopy() && best != null && best.getIndex(first) >= 0) {
       NodeHandle choice = nearBest(best);
       if (choice != null) return choice;
     }

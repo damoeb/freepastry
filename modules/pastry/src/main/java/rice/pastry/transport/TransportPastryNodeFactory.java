@@ -63,7 +63,10 @@ import rice.pastry.standard.ProximityNeighborSelector;
 import rice.pastry.standard.RandomizedRouterStrategy;
 import rice.pastry.standard.RapidRerouter;
 import rice.pastry.standard.StandardRouteSetProtocol;
+import rice.pastry.secure.ConstrainedRoutingTable;
+import rice.pastry.secure.ConstrainedTableMaintenance;
 import rice.pastry.secure.NodeSigner;
+import rice.pastry.secure.SecureRouter;
 import rice.pastry.secure.SecureRouting;
 import rice.pastry.standard.StandardRouter;
 
@@ -125,6 +128,11 @@ public abstract class TransportPastryNodeFactory extends PastryNodeFactory {
       SecureRouting secureRouting = getSecureRouting(pn, signer);
       secureRouting.register();
       pn.setSecureRouting(secureRouting);
+      if (isConstrainedTableEnabled()) {
+        ConstrainedRoutingTable constrainedTable = new ConstrainedRoutingTable(pn.getNodeId(), rtBase);
+        pn.setConstrainedRoutingTable(constrainedTable);
+        getConstrainedTableMaintenance(pn, constrainedTable, secureRouting).register();
+      }
     }
 
     registerApps(pn, leafSet, routeTable, nodeHandleAdapter, handleFactory);
@@ -139,7 +147,23 @@ public abstract class TransportPastryNodeFactory extends PastryNodeFactory {
    * @param strategy the strategy from {@link #getRouterStrategy(PastryNode)}, null for the default one
    */
   protected StandardRouter getRouter(PastryNode pn, MessageDispatch msgDisp, RouterStrategy strategy) {
-    return new RapidRerouter(pn, msgDisp, strategy);
+    return isConstrainedTableEnabled() ? new SecureRouter(pn, msgDisp, strategy) : new RapidRerouter(pn, msgDisp, strategy);
+  }
+
+  /**
+   * Whether this factory's nodes keep a constrained routing table (design 2c) and route the redundant copies of
+   * secure lookups through it: {@code pastry_secure_crt}, off by default in plain mode, and only together with
+   * secure routing; the certified factory always does.
+   */
+  protected boolean isConstrainedTableEnabled() {
+    return isSecureRoutingEnabled() && environment.getParameters().getBoolean("pastry_secure_crt");
+  }
+
+  /** The maintenance that fills the constrained table of a new node; a subclass can install another one. */
+  protected ConstrainedTableMaintenance getConstrainedTableMaintenance(PastryNode pn, ConstrainedRoutingTable table,
+      SecureRouting secureRouting) {
+    return new ConstrainedTableMaintenance(pn, table, secureRouting, getRoutingRandomSource(pn),
+        ConstrainedTableMaintenance.Config.fromParameters(pn.getEnvironment().getParameters()));
   }
 
   /**

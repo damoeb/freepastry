@@ -364,4 +364,12 @@ public interface Endpoint extends NodeHandleReader {
    * Uses these options as defaults.
    */
   public void setSendOptions(Map<String, Object> options);
+
+  /**
+   * @return the lookups that verify their roots and route redundantly (secure design 2d); an endpoint without secure
+   *     routing (plain mode) returns {@link SecureLookup#unsupported()}
+   */
+  default SecureLookup secureLookup() {
+    return SecureLookup.unsupported();
+  }
 }
