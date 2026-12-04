@@ -614,6 +614,11 @@ public class ConsistentJoinProtocol extends PastryAppl implements JoinProtocol, 
   TimerTask retryTask;
 
   public void requestFromEveryoneWeHaventHeardFrom() {
+    if (retryTask == null) {
+      // a tick of a timer that was stopped since (a message already in the queue when it was cancelled)
+      logger.debug("CJP: ignoring a retry tick, the retry timer is stopped");
+      return;
+    }
     for (JoinStateMachine.Action<NodeHandle> action : joinState.handle(new JoinStateMachine.RetryDue<NodeHandle>(leafSetView(), thePastryNode::isReady))) {
       switch (action) {
         case JoinStateMachine.CancelRetryTimer<NodeHandle> _ -> {
