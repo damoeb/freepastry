@@ -50,6 +50,7 @@ public final class BaselineTable {
     SUMMARISED.put("amplification", RunMetrics::amplification);
     SUMMARISED.put("maliciousShareConstrainedTable", RunMetrics::maliciousShareConstrainedTable);
     SUMMARISED.put("secureLookupSuccess", RunMetrics::secureLookupSuccess);
+    SUMMARISED.put("secureLookupSuccessHonestRoot", RunMetrics::secureLookupSuccessHonestRoot);
     SUMMARISED.put("secureRetrySuccessRate", metrics -> metrics.secureRetried() == 0 ? -1
         : (double) metrics.secureRetrySucceeded() / metrics.secureRetried());
     SUMMARISED.put("secureDetectionRate", RunMetrics::secureDetectionRate);

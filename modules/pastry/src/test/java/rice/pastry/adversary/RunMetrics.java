@@ -51,6 +51,7 @@ import java.util.Locale;
  * @param secureLookupSuccess of the secure lookups of the attack window on nodes with a constrained table, the
  *     fraction that ended with the oracle's root: by the first lookup if its test passed, else by the redundant retry;
  *     -1 if the workload has no retry
+ * @param secureLookupSuccessHonestRoot as secureLookupSuccess, over the lookups whose true root is honest: a dropping root answers nothing, so no routing can reach it
  * @param secureRetried secure lookups whose first test failed and that were retried by redundant routing
  * @param secureRetrySucceeded of these, the retries that ended with the oracle's root
  */
@@ -90,6 +91,7 @@ public record RunMetrics(
     long signedDropped,
     double maliciousShareConstrainedTable,
     double secureLookupSuccess,
+    double secureLookupSuccessHonestRoot,
     long secureRetried,
     long secureRetrySucceeded) {
 
@@ -140,6 +142,7 @@ public record RunMetrics(
         + "\"signedDropped\":" + signedDropped + ","
         + number("maliciousShareConstrainedTable", maliciousShareConstrainedTable) + ","
         + number("secureLookupSuccess", secureLookupSuccess) + ","
+        + number("secureLookupSuccessHonestRoot", secureLookupSuccessHonestRoot) + ","
         + "\"secureRetried\":" + secureRetried + ","
         + "\"secureRetrySucceeded\":" + secureRetrySucceeded
         + "}";

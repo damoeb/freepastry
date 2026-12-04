@@ -125,7 +125,8 @@ class AdversarialRingSmokeTest {
   @Test
   @DisplayName("P5: with f = 0.2 fast-pinging row poisoners, colluders hold about their share of the constrained table, far less than of the proximity table in plain mode, and secure lookups succeed")
   void constrainedTableHoldsNoMoreThanTheMaliciousShare() throws Exception {
-    Scenario.Builder cell = smokeCell().maliciousFraction(0.2)
+    // 40 minutes of attack: the tenure of 10 minutes delays the capture of the certified proximity table (design 2a)
+    Scenario.Builder cell = smokeCell().attackWindowMillis(2_400_000).maliciousFraction(0.2)
         .behaviours(new Behaviour.PoisonRows(), new Behaviour.FastPing()).secureLookups(true).constrainedTable(true);
     RunMetrics certified = AdversarialRing.run(cell.build());
     RunMetrics plain = AdversarialRing.run(cell.routing(Scenario.Routing.PLAIN).build());

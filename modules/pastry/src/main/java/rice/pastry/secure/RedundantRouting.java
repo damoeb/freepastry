@@ -108,46 +108,76 @@ public final class RedundantRouting implements SecureLookup {
       for (NodeHandle firstHop : firstHops) copies.add(secureRouting.lookupRoot(key, firstHop, true));
     }
     CompletableFuture.allOf(copies.toArray(CompletableFuture[]::new)).whenComplete((ignored, failure) -> {
-      Map<Id, NodeHandle> roots = new LinkedHashMap<>();
+      Map<Id, NodeHandle> dense = new LinkedHashMap<>();
+      Map<Id, NodeHandle> unconfirmed = new LinkedHashMap<>();
       for (CompletableFuture<LookupVerdict> copy : copies) {
         LookupVerdict verdict = copy.getNow(null);
-        if (verdict != null && verdict.isPassed() && verdict.root() != null) {
-          roots.putIfAbsent(verdict.root().getNodeId(), verdict.root());
+        if (verdict == null || verdict.root() == null) continue;
+        if (verdict.isPassed()) {
+          dense.putIfAbsent(verdict.root().getNodeId(), verdict.root());
+        } else if (isOnlyDensityFailure(verdict)) {
+          unconfirmed.putIfAbsent(verdict.root().getNodeId(), verdict.root());
         }
       }
-      if (roots.isEmpty()) {
+      if (dense.isEmpty() && unconfirmed.isEmpty()) {
         result.completeExceptionally(new SecureLookupFailedException("none of " + copies.size()
-            + " redundant copies of the lookup of " + key + " reached a root that passed the failure test"));
+            + " redundant copies of the lookup of " + key + " reached a root with a valid receipt"));
         return;
       }
-      collectNeighbours(key, k, new ArrayList<>(roots.values()), result);
+      collectNeighbours(key, k, new ArrayList<>(dense.values()), new ArrayList<>(unconfirmed.values()), result);
     });
   }
 
-  private void collectNeighbours(Id key, int k, List<NodeHandle> roots, CompletableFuture<NodeHandleSet> result) {
+  /**
+   * A receipt that is signed, in ring order, with the key in its arc and the root the closest of its set, but whose
+   * leaf set is sparser or denser than the ring expects: an honest root can have such a set by chance (about 1 % of
+   * the lookups), and so a colluder can forge it. It counts, but only where no copy brought a receipt that passed.
+   */
+  private static boolean isOnlyDensityFailure(LookupVerdict verdict) {
+    return verdict.outcome() == RoutingFailureTest.Outcome.TOO_SPARSE
+        || verdict.outcome() == RoutingFailureTest.Outcome.TOO_DENSE;
+  }
+
+  /**
+   * @param roots the roots whose receipts passed the failure test; their leaf sets are asked for and trusted
+   * @param unconfirmed the roots whose receipts failed the density test only: used for the places that the verified
+   *     nodes leave empty
+   */
+  private void collectNeighbours(Id key, int k, List<NodeHandle> roots, List<NodeHandle> unconfirmed,
+      CompletableFuture<NodeHandleSet> result) {
     List<CompletableFuture<VerifiedNeighbours>> statements = new ArrayList<>();
     for (NodeHandle root : roots) statements.add(secureRouting.requestNeighbours(root, key));
     CompletableFuture.allOf(statements.toArray(CompletableFuture[]::new)).whenComplete((ignored, failure) -> {
-      Map<Id, NodeHandle> candidates = new LinkedHashMap<>();
-      for (NodeHandle root : roots) candidates.putIfAbsent(root.getNodeId(), root);
+      Map<Id, NodeHandle> verified = new LinkedHashMap<>();
+      for (NodeHandle root : roots) verified.putIfAbsent(root.getNodeId(), root);
       for (CompletableFuture<VerifiedNeighbours> statement : statements) {
-        VerifiedNeighbours verified = statement.getNow(null);
-        if (verified == null || !verified.isPassed()) continue;
-        for (NodeHandle handle : verified.leafSet()) candidates.putIfAbsent(handle.getNodeId(), handle);
+        VerifiedNeighbours checked = statement.getNow(null);
+        if (checked == null || !checked.isPassed()) continue;
+        for (NodeHandle handle : checked.leafSet()) verified.putIfAbsent(handle.getNodeId(), handle);
       }
-      List<NodeHandle> ordered = new ArrayList<>(candidates.values());
-      ordered.sort(Comparator.comparing((NodeHandle handle) -> handle.getNodeId().distance(key)));
       NodeSet set = new NodeSet();
-      for (NodeHandle handle : ordered) {
-        if (set.size() >= k) break;
-        if (node.acceptsIdentity(handle)) set.put(handle);
+      addClosest(set, verified.values(), key, k);
+      Map<Id, NodeHandle> rest = new LinkedHashMap<>();
+      for (NodeHandle handle : unconfirmed) {
+        if (!verified.containsKey(handle.getNodeId())) rest.put(handle.getNodeId(), handle);
       }
+      addClosest(set, rest.values(), key, k);
       if (set.size() == 0) {
         result.completeExceptionally(new SecureLookupFailedException("no node near " + key + " passed the identity policy"));
       } else {
         result.complete(set);
       }
     });
+  }
+
+  /** Adds the handles closest to {@code key}, closest first, that pass the identity policy, until the set has {@code k}. */
+  private void addClosest(NodeSet set, java.util.Collection<NodeHandle> handles, Id key, int k) {
+    List<NodeHandle> ordered = new ArrayList<>(handles);
+    ordered.sort(Comparator.comparing((NodeHandle handle) -> handle.getNodeId().distance(key)));
+    for (NodeHandle handle : ordered) {
+      if (set.size() >= k) return;
+      if (node.acceptsIdentity(handle)) set.put(handle);
+    }
   }
 
   /** @return up to {@code pastry_secure_redundancy} distinct live members of the leaf set, drawn at random */

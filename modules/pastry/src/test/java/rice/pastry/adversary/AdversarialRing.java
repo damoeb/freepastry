@@ -129,6 +129,7 @@ public final class AdversarialRing implements Colluders, HarnessApplication.List
     }
     parameters.setBoolean("pastry_secure_routing",
         scenario.hasSecureLookups() || scenario.hasSignedLookups() || scenario.hasConstrainedTable());
+    parameters.setBoolean("pastry_secure_crt", scenario.hasConstrainedTable());
     if (scenario.densityGamma() > 0) parameters.setDouble("pastry_secure_density_gamma", scenario.densityGamma());
     parameters.setLong("direct_simulator_start_time", SIMULATED_START_MILLIS);
     DirectTimeSource timeSource = new DirectTimeSource(parameters);
@@ -598,11 +599,17 @@ public final class AdversarialRing implements Colluders, HarnessApplication.List
     long secureFalseAlarms = 0;
     java.util.Map<String, Integer> falseAlarmCauses = new java.util.TreeMap<>();
     long secureSuccesses = 0;
+    long honestRootLookups = 0;
+    long honestRootSuccesses = 0;
     long retried = 0;
     long retrySucceeded = 0;
     for (Lookup lookup : lookups) {
       if (!lookup.isPreAttack && scenario.hasConstrainedTable() && scenario.hasSecureLookups()) {
         if (lookup.isSecureSuccess) secureSuccesses++;
+        if (!lookup.isRootMalicious) {
+          honestRootLookups++;
+          if (lookup.isSecureSuccess) honestRootSuccesses++;
+        }
         if (lookup.isRetried) retried++;
         if (lookup.isRetrySuccess) retrySucceeded++;
       }
@@ -659,6 +666,7 @@ public final class AdversarialRing implements Colluders, HarnessApplication.List
         modifiedMessages, alteredDeliveries, signedEnvelopeCount(false), signedEnvelopeCount(true),
         snapshot.maliciousShareConstrainedTable(),
         scenario.hasConstrainedTable() && scenario.hasSecureLookups() ? Metrics.ratio(secureSuccesses, sent) : -1,
+        scenario.hasConstrainedTable() && scenario.hasSecureLookups() ? Metrics.ratio(honestRootSuccesses, honestRootLookups) : -1,
         retried, retrySucceeded));
   }
 

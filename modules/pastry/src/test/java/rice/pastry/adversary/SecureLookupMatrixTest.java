@@ -125,7 +125,7 @@ class SecureLookupMatrixTest {
     System.out.println(markdown(runAll(scenarios, threads, "secure-gamma")));
   }
 
-  private static List<BaselineTable.Cell> runAll(List<Scenario> scenarios, int threads, String name) throws Exception {
+  static List<BaselineTable.Cell> runAll(List<Scenario> scenarios, int threads, String name) throws Exception {
     Map<String, List<RunMetrics>> runsPerCell = new LinkedHashMap<>();
     ExecutorService pool = Executors.newFixedThreadPool(threads);
     try {
