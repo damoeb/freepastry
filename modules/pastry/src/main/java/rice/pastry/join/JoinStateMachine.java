@@ -215,7 +215,9 @@ public final class JoinStateMachine<H> {
       case ProbeWanted<H> wanted -> onProbeWanted(wanted, actions);
       case LeafSetMemberAdded<H> added -> onMemberAdded(added, actions);
       case LeafSetMemberLost<H> lost -> {
-        if (!lost.isNodeReady().getAsBoolean()) {
+        if (lost.isNodeReady().getAsBoolean()) {
+          endProbingOfReadyNode(actions);
+        } else {
           evaluateProbing(lost.leafSet(), lost.isNodeReady(), actions);
         }
       }
@@ -316,6 +318,9 @@ public final class JoinStateMachine<H> {
   private void onRetryDue(RetryDue<H> due, List<Action<H>> actions) {
     if (due.isNodeReady().getAsBoolean()) {
       actions.add(new CancelRetryTimer<>());
+      if (phase == Phase.PROBING_LEAF_SET) {
+        phase = Phase.READY;
+      }
       return;
     }
     if (phase == Phase.PROBING_LEAF_SET) {
@@ -334,6 +339,17 @@ public final class JoinStateMachine<H> {
   }
 
   /**
+   * A node that is ready (by the default strategy, or because the lease protocol says so) has nothing left to wait
+   * for: the probing ends, and with it the retry timer. Nothing is handed over, the readiness is not ours.
+   */
+  private void endProbingOfReadyNode(List<Action<H>> actions) {
+    if (phase == Phase.PROBING_LEAF_SET) {
+      phase = Phase.READY;
+      actions.add(new CancelRetryTimer<>());
+    }
+  }
+
+  /**
    * Whether every member of the window answered, and if so whether the readiness is handed over; while the leaf set
    * is not complete, the members at its edges are asked for what they know.
    */
@@ -343,6 +359,7 @@ public final class JoinStateMachine<H> {
         return;
       }
       if (isNodeReady.getAsBoolean()) {
+        endProbingOfReadyNode(actions);
         return;
       }
       actions.add(new HandOverReadiness<>());
