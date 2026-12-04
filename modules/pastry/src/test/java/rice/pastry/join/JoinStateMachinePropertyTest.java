@@ -12,6 +12,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 import net.jqwik.api.Arbitraries;
 import net.jqwik.api.Arbitrary;
+import net.jqwik.api.Assume;
 import net.jqwik.api.Combinators;
 import net.jqwik.api.ForAll;
 import net.jqwik.api.Property;
@@ -222,6 +223,19 @@ class JoinStateMachinePropertyTest {
 
     assertEquals(Phase.PROBING_LEAF_SET, machine.phase());
     assertEquals(new HashSet<>(view.window()), machine.unanswered(view));
+  }
+
+  @Property
+  void aStallBeforeAnAnswerWasAcceptedChangesNothing(@ForAll("stepLists") List<Step> history) {
+    JoinStateMachine<Integer> machine = machineAfter(history);
+    Phase before = machine.phase();
+    Assume.that(before == Phase.IDLE || before == Phase.JOINING);
+    Snapshot snapshot = Snapshot.of(machine);
+
+    List<Action<Integer>> actions = machine.handle(new StallDetected<>());
+
+    assertEquals(List.of(), actions, "the join goes on, there is no leaf set to probe and no readiness to take back");
+    assertEquals(snapshot, Snapshot.of(machine));
   }
 
   @Property

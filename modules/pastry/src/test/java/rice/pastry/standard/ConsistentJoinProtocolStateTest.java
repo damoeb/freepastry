@@ -227,20 +227,23 @@ class ConsistentJoinProtocolStateTest {
   }
 
   @Test
-  @DisplayName("a stall while joining ends the join and starts probing, a late answer is ignored")
-  void stallWhileJoiningAbandonsTheJoin() throws Exception {
+  @DisplayName("a stall while joining does not end the join: no probing, and the answer that comes later is adopted")
+  void stallWhileJoiningKeepsTheJoin() throws Exception {
     onSelector(() -> {
       protocol.initiateJoin(List.of(bootstrap));
       protocol.otherNodesMaySuspectFaulty(60000);
       return null;
     });
+    assertEquals(0, probesSent.size(), "there is no leaf set to probe yet");
+    assertFalse(isProbing());
 
     onSelector(() -> {
       protocol.receiveMessage(acceptedAnswer());
       return null;
     });
 
-    assertEquals(0, onSelector(() -> local.getLeafSet().size()).intValue());
+    assertEquals(PEER_COUNT + 1, onSelector(() -> local.getLeafSet().size()).intValue());
+    assertTrue(isProbing());
   }
 
   @Test
