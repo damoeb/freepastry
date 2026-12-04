@@ -66,7 +66,7 @@ class ConsistentJoinProtocolForgedSenderTest {
 
     receive(message(neighbour), insider);
 
-    assertFalse(onSelector(() -> protocol.gotResponse.containsKey(neighbour)), "the neighbour counts as heard from");
+    assertFalse(onSelector(() -> protocol.hasAnswered(neighbour)), "the neighbour counts as heard from");
   }
 
   @Test
@@ -77,7 +77,7 @@ class ConsistentJoinProtocolForgedSenderTest {
 
     receive(message(neighbour), neighbour);
 
-    assertTrue(onSelector(() -> protocol.gotResponse.containsKey(neighbour)), "the neighbour counts as heard from");
+    assertTrue(onSelector(() -> protocol.hasAnswered(neighbour)), "the neighbour counts as heard from");
   }
 
   @Test
@@ -88,7 +88,7 @@ class ConsistentJoinProtocolForgedSenderTest {
 
     receive(message(neighbour), other);
 
-    assertTrue(onSelector(() -> protocol.gotResponse.containsKey(neighbour)), "the neighbour counts as heard from");
+    assertTrue(onSelector(() -> protocol.hasAnswered(neighbour)), "the neighbour counts as heard from");
   }
 
   /** an identity policy, as {@code CertifiedSocketPastryNodeFactory} sets; it admits no one, so the leaf set stays as it is */

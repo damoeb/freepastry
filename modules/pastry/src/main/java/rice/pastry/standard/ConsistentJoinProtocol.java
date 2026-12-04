@@ -44,6 +44,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
+import java.util.List;
 import java.util.Map;
 
 import org.mpisws.p2p.transport.liveness.LivenessTypes;
@@ -51,7 +52,6 @@ import rice.Continuation;
 import rice.p2p.commonapi.NodeHandleListener;
 import rice.p2p.commonapi.rawserialization.InputBuffer;
 import rice.p2p.commonapi.rawserialization.MessageDeserializer;
-import rice.p2p.util.TimerWeakHashMap;
 import rice.pastry.ExponentialBackoffScheduledMessage;
 import rice.pastry.Id;
 import rice.pastry.JoinFailedException;
@@ -68,6 +68,7 @@ import rice.pastry.join.JoinAddress;
 import rice.pastry.join.JoinMessageType;
 import rice.pastry.join.JoinProtocol;
 import rice.pastry.join.JoinRequest;
+import rice.pastry.join.JoinStateMachine;
 import rice.pastry.leafset.BroadcastLeafSet;
 import rice.pastry.leafset.LeafSet;
 import rice.pastry.messaging.Message;
@@ -96,6 +97,10 @@ import rice.selector.TimerTask;
  *
  * Provides consistency as long as checkLiveness() never incorrectly reports a node faulty.
  *
+ * The decisions of the join (where it is, whether an answer is taken, who is asked, when the node hands its
+ * readiness over) are made by the {@link JoinStateMachine}; this class feeds it what happens on the selector thread
+ * and carries out its actions.
+ *
  * Based on MSR-TR-2003-94.  The difference is that our assumption that checkLiveness() is much stronger
  * because we are using DSR rather than checking ourself.
  *
@@ -121,8 +126,6 @@ public class ConsistentJoinProtocol extends PastryAppl implements JoinProtocol, 
 
   /** Listener priority on the node handles we wait to hear from. */
   private static final int NODE_HANDLE_LISTENER_PRIORITY = 40;
-  /** How long a node that answered our join is remembered. */
-  private static final int GOT_RESPONSE_HARD_LINK_MILLIS = 300000;
 
   /**
    * This variable is set to prevent the process from going to sleep or not
@@ -136,15 +139,11 @@ public class ConsistentJoinProtocol extends PastryAppl implements JoinProtocol, 
   private final int MAX_NUM_TO_HEAR_FROM = 8;
 
   /**
-   * Suppresses sendTheMessage() if we are not ready to do this part of the join process,
-   * or we are already done.
+   * Where the join is, and what to do next: every decision of the join is made by this machine, this class feeds it
+   * what happens and carries out its actions. While it is not probing, no probe request is sent (the join is not
+   * that far, or it is done). It also knows the set of nodes that know about us.
    */
-  private boolean tryingToGoReady = false;
-
-  /**
-   * Set of NodeHandles that know about us. -> Object
-   */
-  Map<NodeHandle, Object> gotResponse;
+  private final JoinStateMachine<NodeHandle> joinState = new JoinStateMachine<NodeHandle>();
 
   /**
    * Nodes that we think are dead.
@@ -245,7 +244,6 @@ public class ConsistentJoinProtocol extends PastryAppl implements JoinProtocol, 
     localHandle = lh;
     routeTable = routingTable;
     leafSet = ls;
-    gotResponse = new TimerWeakHashMap<NodeHandle, Object>(localNode.getEnvironment().getSelectorManager().getTimer(), GOT_RESPONSE_HARD_LINK_MILLIS);
     failed = new HashMap<NodeHandle, FailedTime>();
     observing = new HashSet<NodeHandle>();
     this.nextReadyStrategy = nextReadyStrategy;
@@ -305,46 +303,60 @@ public class ConsistentJoinProtocol extends PastryAppl implements JoinProtocol, 
   @Override
   public void initiateJoin(Collection<NodeHandle> bootstrap) {
     logger.info("initiateJoin({})", bootstrap);
-    if (bootstrap == null || bootstrap.isEmpty()) {
-      // no bootstrap node, so ready immediately
-      thePastryNode.setReady();
-    } else {
-      // schedule (re-)transmission of the join message at an exponential backoff
-      joinEvent = new ExponentialBackoffScheduledMessage(
-          thePastryNode, new InitiateJoin(bootstrap),
-          thePastryNode.getEnvironment().getSelectorManager().getTimer(),
-          0, JOIN_RETRY_INITIAL_MILLIS, JOIN_RETRY_BACKOFF_FACTOR, JOIN_RETRY_MAX_MILLIS);
+    for (JoinStateMachine.Action<NodeHandle> action : joinState.handle(new JoinStateMachine.JoinInitiated<NodeHandle>(bootstrap != null && !bootstrap.isEmpty()))) {
+      switch (action) {
+        case JoinStateMachine.SetNodeReady<NodeHandle> _ -> {
+          // no bootstrap node, so ready immediately
+          thePastryNode.setReady();
+        }
+        case JoinStateMachine.StartJoinRetries<NodeHandle> _ -> {
+          // schedule (re-)transmission of the join message at an exponential backoff
+          joinEvent = new ExponentialBackoffScheduledMessage(
+              thePastryNode, new InitiateJoin(bootstrap),
+              thePastryNode.getEnvironment().getSelectorManager().getTimer(),
+              0, JOIN_RETRY_INITIAL_MILLIS, JOIN_RETRY_BACKOFF_FACTOR, JOIN_RETRY_MAX_MILLIS);
+        }
+        default -> throw new IllegalStateException("not an action of initiateJoin: " + action);
+      }
     }
   }
 
   private void handleInitiateJoin(InitiateJoin initiateJoin) {
     final NodeHandle nodeHandle = initiateJoin.getHandle();
 
-    if (nodeHandle == null) {
-      logger.error("ERROR: Cannot join ring.  All bootstraps are faulty.{}", initiateJoin);
-      thePastryNode.joinFailed(new JoinFailedException("Cannot join ring.  All bootstraps are faulty."+initiateJoin));
-    } else {
-      logger.info("InitiateJoin attempting to join:{} liveness:{}", nodeHandle, nodeHandle.getLiveness());
-        getJoinRequest(nodeHandle, new Continuation<JoinRequest, Exception>() {
-
-          @Override
-          public void receiveResult(JoinRequest joinRequest) {
-            RouteMessage routeMessage = new RouteMessage(localHandle.getNodeId(), joinRequest, null, null,
-                thePastryNode.getConfig().routeMsgVersion());
-
-            routeMessage.getOptions().setRerouteIfSuspected(false);
-            routeMessage.setPrevNode(localHandle);
-            thePastryNode.send(nodeHandle, routeMessage, null, getOptions(joinRequest, options));
-          }
-
-          @Override
-          public void receiveException(Exception exception) {
-
-          }
-
-        });
-
+    for (JoinStateMachine.Action<NodeHandle> action : joinState.handle(new JoinStateMachine.JoinRequestDue<NodeHandle>(nodeHandle != null))) {
+      switch (action) {
+        case JoinStateMachine.FailJoin<NodeHandle> _ -> {
+          logger.error("ERROR: Cannot join ring.  All bootstraps are faulty.{}", initiateJoin);
+          thePastryNode.joinFailed(new JoinFailedException("Cannot join ring.  All bootstraps are faulty."+initiateJoin));
+        }
+        case JoinStateMachine.SendJoinRequest<NodeHandle> _ -> sendJoinRequest(nodeHandle);
+        default -> throw new IllegalStateException("not an action of a due join request: " + action);
+      }
     }
+  }
+
+  private void sendJoinRequest(final NodeHandle nodeHandle) {
+    logger.info("InitiateJoin attempting to join:{} liveness:{}", nodeHandle, nodeHandle.getLiveness());
+    getJoinRequest(nodeHandle, new Continuation<JoinRequest, Exception>() {
+
+      @Override
+      public void receiveResult(JoinRequest joinRequest) {
+        RouteMessage routeMessage = new RouteMessage(localHandle.getNodeId(), joinRequest, null, null,
+            thePastryNode.getConfig().routeMsgVersion());
+
+        routeMessage.getOptions().setRerouteIfSuspected(false);
+        routeMessage.setPrevNode(localHandle);
+        thePastryNode.send(nodeHandle, routeMessage, null, getOptions(joinRequest, options));
+      }
+
+      @Override
+      public void receiveException(Exception exception) {
+
+      }
+
+    });
+
   }
 
   protected void getJoinRequest(NodeHandle bootstrap, Continuation<JoinRequest, Exception> deliverJRToMe) {
@@ -398,17 +410,23 @@ public class ConsistentJoinProtocol extends PastryAppl implements JoinProtocol, 
   private void handleJoinRequest(final JoinRequest joinRequest) {
     if (joinRequest.accepted() == false) {
       respondToJoiner(joinRequest);
-    } else if (joinEvent == null || thePastryNode.isReady()) {
-      // We are not joining (any more): a late answer to a retransmitted request, or a forged one. Completing the
-      // join again would let any peer push its leaf set and routing table rows into a ready node.
-      logger.info("Ignoring accepted JoinRequest {}, this node is not joining", joinRequest);
-    } else if (!thePastryNode.acceptsSender(joinRequest.getSender())) {
-      // Certified mode: the answer must come over TLS from an authenticated node. The handles it brings (leaf set,
-      // routing table rows) are each verified at their own address before they are admitted. Without certificates
-      // (plain mode) the joiner trusts the answer, and the network must be trusted.
-      thePastryNode.getEnvironment().getLogRateLimiter().at(logger, Level.WARN, "join.unauthenticated").log("Ignoring accepted JoinRequest {} from {}, the sender is not authenticated", joinRequest, joinRequest.getSender());
-    } else { // this is the node that initiated the join request in the first place
-      completeJoin(joinRequest);
+      return;
+    }
+    // Certified mode: the answer must come over TLS from an authenticated node. The handles it brings (leaf set,
+    // routing table rows) are each verified at their own address before they are admitted. Without certificates
+    // (plain mode) the joiner trusts the answer, and the network must be trusted.
+    for (JoinStateMachine.Action<NodeHandle> action : joinState.handle(new JoinStateMachine.AcceptedAnswerReceived<NodeHandle>(
+        thePastryNode::isReady, () -> thePastryNode.acceptsSender(joinRequest.getSender())))) {
+      switch (action) {
+        case JoinStateMachine.IgnoreAnswerNotJoining<NodeHandle> _ ->
+          // We are not joining (any more): a late answer to a retransmitted request, or a forged one. Completing the
+          // join again would let any peer push its leaf set and routing table rows into a ready node.
+          logger.info("Ignoring accepted JoinRequest {}, this node is not joining", joinRequest);
+        case JoinStateMachine.IgnoreAnswerUnauthenticated<NodeHandle> _ ->
+          thePastryNode.getEnvironment().getLogRateLimiter().at(logger, Level.WARN, "join.unauthenticated").log("Ignoring accepted JoinRequest {} from {}, the sender is not authenticated", joinRequest, joinRequest.getSender());
+        case JoinStateMachine.AdoptAnswer<NodeHandle> _ -> completeJoin(joinRequest); // this is the node that initiated the join request in the first place
+        default -> throw new IllegalStateException("not an action of an accepted answer: " + action);
+      }
     }
   }
 
@@ -483,33 +501,90 @@ public class ConsistentJoinProtocol extends PastryAppl implements JoinProtocol, 
       // update local RT, then broadcast rows to our peers
       broadcastRows(joinRequest);
 
-      // we have now successfully joined the ring, set the local node ready
-      setReady();
+      // we have now successfully joined the ring: probe the leaf set, and go ready when all of it answered
+      startProbing();
     }
   }
 
   /**
    * Called once the join completed: probes the leaf set, and goes ready when all of it answered.
    */
-  private void setReady() {
-    if (joinEvent != null) {
-      logger.info("cancelling {}", joinEvent);
-      joinEvent.cancel();
-      joinEvent = null;
-    }
-
-    if (tryingToGoReady) return;
-    tryingToGoReady = true;
+  private void startProbing() {
     logger.info("ConsistentJonProtocol.setReady()");
-    gotResponse.clear();
+    execute(joinState.handle(new JoinStateMachine.ProbingRequested<NodeHandle>(leafSetView())));
+  }
 
-    // send a probe to everyone in the leafset
-    for (NodeHandle nodeHandle : whoDoWeNeedAResponseFrom()) {
-      sendTheMessage(nodeHandle, false);
+  /**
+   * Carries out the actions of the join state machine that need nothing but this protocol.
+   */
+  private void execute(List<JoinStateMachine.Action<NodeHandle>> actions) {
+    for (JoinStateMachine.Action<NodeHandle> action : actions) {
+      switch (action) {
+        case JoinStateMachine.CancelJoinRetries<NodeHandle> _ -> {
+          if (joinEvent != null) {
+            logger.info("cancelling {}", joinEvent);
+            joinEvent.cancel();
+            joinEvent = null;
+          }
+        }
+        case JoinStateMachine.SendProbe<NodeHandle> probe -> sendProbeMessage(probe.member(), probe.isReply());
+        case JoinStateMachine.EnsureRetryTimer<NodeHandle> _ -> {
+          if (retryTask == null)
+            retryTask = thePastryNode.scheduleMessage(new RequestFromEveryoneMsg(getAddress()), RETRY_INTERVAL, RETRY_INTERVAL);
+        }
+        case JoinStateMachine.CancelRetryTimer<NodeHandle> _ -> {
+          if (retryTask != null) {
+            retryTask.cancel();
+            retryTask = null;
+          }
+        }
+        case JoinStateMachine.HandOverReadiness<NodeHandle> _ -> {
+          // active_i = true;
+          if (nextReadyStrategy == null) {
+            thePastryNode.setReady();
+          } else {
+            nextReadyStrategy.start();
+          }
+          // failed_i = {} is done by the cleanup task, not here
+        }
+        case JoinStateMachine.RecoverReadyStrategy<NodeHandle> _ -> {
+          // need to recover ownership of the readiness process
+          nextReadyStrategy.stop();
+
+          thePastryNode.setReadyStrategy(thePastryNode.getDefaultReadyStrategy());
+          thePastryNode.notifyReadyObservers();
+        }
+        default -> throw new IllegalStateException("an action that needs more than this protocol: " + action);
+      }
     }
+  }
 
-    if (retryTask == null)
-      retryTask = thePastryNode.scheduleMessage(new RequestFromEveryoneMsg(getAddress()), RETRY_INTERVAL, RETRY_INTERVAL);
+  /**
+   * The leaf set as the join state machine needs it: the members to hear from, and whether it is complete.
+   */
+  private JoinStateMachine.LeafSetView<NodeHandle> leafSetView() {
+    int halfSize = MAX_NUM_TO_HEAR_FROM / 2;
+    int leftIndex = Math.min(leafSet.counterClockwiseSize(), halfSize);
+    int rightIndex = Math.min(leafSet.clockwiseSize(), halfSize);
+    List<NodeHandle> window = new ArrayList<NodeHandle>();
+    for (int i = -leftIndex; i <= rightIndex; i++) {
+      if (i != 0) {
+        window.add(leafSet.get(i));
+      }
+    }
+    NodeHandle left = null;
+    NodeHandle right = null;
+    synchronized (leafSet) {
+      int index = -leafSet.counterClockwiseSize();
+      if ((index != 0) && index != -leafSet.maxSize() / 2) {
+        left = leafSet.get(index);
+      }
+      index = leafSet.clockwiseSize();
+      if ((index != 0) && index != leafSet.maxSize() / 2) {
+        right = leafSet.get(index);
+      }
+    }
+    return new JoinStateMachine.LeafSetView<NodeHandle>(window, leafSet.isComplete(), leftIndex == halfSize && rightIndex == halfSize, left, right);
   }
 
   /**
@@ -538,22 +613,17 @@ public class ConsistentJoinProtocol extends PastryAppl implements JoinProtocol, 
   TimerTask retryTask;
 
   public void requestFromEveryoneWeHaventHeardFrom() {
-    if (thePastryNode.isReady()) {
-      retryTask.cancel();
-      retryTask = null;
-      return;
-    }
-
-    Collection<NodeHandle> handles = whoDoWeNeedAResponseFrom();
-    logger.info("CJP: timeout1, still waiting to hear from {} nodes.", handles.size());
-
-    for (NodeHandle nodeHandle : handles) {
-      logger.debug("CJP: timeout2, still waiting to hear from {}", nodeHandle);
-      try {
-        sendTheMessage(nodeHandle, false);
-      } catch (NullPointerException exception) {
-        logger.warn("npe, nh = {} c:{}", nodeHandle, handles);
-        throw exception;
+    for (JoinStateMachine.Action<NodeHandle> action : joinState.handle(new JoinStateMachine.RetryDue<NodeHandle>(leafSetView(), thePastryNode::isReady))) {
+      switch (action) {
+        case JoinStateMachine.CancelRetryTimer<NodeHandle> _ -> {
+          retryTask.cancel();
+          retryTask = null;
+        }
+        case JoinStateMachine.SendProbe<NodeHandle> probe -> {
+          logger.debug("CJP: timeout2, still waiting to hear from {}", probe.member());
+          sendProbeMessage(probe.member(), probe.isReply());
+        }
+        default -> throw new IllegalStateException("not an action of a retry: " + action);
       }
     }
   }
@@ -571,36 +641,23 @@ public class ConsistentJoinProtocol extends PastryAppl implements JoinProtocol, 
    */
   public void otherNodesMaySuspectFaulty(int timeNotScheduled) {
     logger.warn("WARNING: CJP.otherNodesMaySuspectFaulty({})", timeNotScheduled);
-    // need to recover ownership of the readiness process
-    nextReadyStrategy.stop();
-
-    thePastryNode.setReadyStrategy(thePastryNode.getDefaultReadyStrategy());
-    tryingToGoReady = false;
-
-    thePastryNode.notifyReadyObservers();
+    // recover the ownership of the readiness process
+    execute(joinState.handle(new JoinStateMachine.StallDetected<NodeHandle>()));
 
     // restart self
-    setReady();
+    startProbing();
   }
 
   /**
    * Returns all members of the leafset that are not in gotResponse
    */
   public Collection<NodeHandle> whoDoWeNeedAResponseFrom() {
-    HashSet<NodeHandle> result = new HashSet<NodeHandle>();
-    int leftIndex = leafSet.counterClockwiseSize();
-    if (leftIndex > MAX_NUM_TO_HEAR_FROM/2) leftIndex = MAX_NUM_TO_HEAR_FROM/2;
-    int rightIndex = leafSet.clockwiseSize();
-    if (rightIndex > MAX_NUM_TO_HEAR_FROM/2) rightIndex = MAX_NUM_TO_HEAR_FROM/2;
-    for (int i=-leftIndex; i<=rightIndex; i++) {
-      if (i != 0) {
-        NodeHandle nodeHandle = leafSet.get(i);
-        if (gotResponse.get(nodeHandle) == null) {
-          result.add(nodeHandle);
-        }
-      }
-    }
-    return result;
+    return joinState.unanswered(leafSetView());
+  }
+
+  /** @return whether the node told us it knows about us, since the probing started */
+  boolean hasAnswered(NodeHandle nodeHandle) {
+    return joinState.hasAnswered(nodeHandle);
   }
 
   /**
@@ -704,93 +761,26 @@ public class ConsistentJoinProtocol extends PastryAppl implements JoinProtocol, 
     }
     // done_probing:
 
-    // mark that he knows about us
-    gotResponse.put(j, new Object());
-    if (tryingToGoReady)
-      doneProbing();
+    // mark that he knows about us, and see whether everybody does
+    execute(joinState.handle(new JoinStateMachine.ProbeAnswered<NodeHandle>(j, leafSetView(), thePastryNode::isReady)));
   }
 
   ReadyStrategy nextReadyStrategy;
-
-  /**
-   * Similar to the MSR-TR
-   *
-   */
-  void doneProbing() {
-    int leftIndex = leafSet.counterClockwiseSize();
-    int rightIndex = leafSet.clockwiseSize();
-    if (leftIndex > MAX_NUM_TO_HEAR_FROM/2) leftIndex = MAX_NUM_TO_HEAR_FROM/2;
-    if (rightIndex > MAX_NUM_TO_HEAR_FROM/2) rightIndex = MAX_NUM_TO_HEAR_FROM/2;
-    if (leafSet.isComplete() || ((leftIndex == MAX_NUM_TO_HEAR_FROM/2) && (rightIndex == MAX_NUM_TO_HEAR_FROM/2))) {
-      // here is where we see if we can go active
-      ArrayList<NodeHandle> toHearFrom = new ArrayList<NodeHandle>();
-      HashSet<NodeHandle> seen = new HashSet<NodeHandle>();
-
-      for (int i=-leftIndex; i<=rightIndex; i++) {
-        if (i != 0) {
-          NodeHandle nodeHandle = leafSet.get(i);
-          if (!seen.contains(nodeHandle) && (gotResponse.get(nodeHandle) == null)) {
-            toHearFrom.add(nodeHandle);
-          }
-          seen.add(nodeHandle);
-        }
-      }
-
-      if (toHearFrom.size() == 0) {
-        if (!thePastryNode.isReady()) {
-          // active_i = true;
-          if (nextReadyStrategy == null) {
-            thePastryNode.setReady();
-          } else {
-            nextReadyStrategy.start();
-          }
-          if (retryTask != null) {
-            retryTask.cancel();
-            retryTask = null;
-          }
-          tryingToGoReady = false;
-        }
-        // failed_i = {} is done by the cleanup task, not here
-      } else {
-        if (logger.isDebugEnabled()) {
-          String toHearFromStr = "";
-          for (NodeHandle currentHandle : toHearFrom) {
-            toHearFromStr+=currentHandle+":"+currentHandle.getLiveness()+",";
-          }
-          logger.debug("CJP: still need to hear from:"+toHearFromStr);
-        }
-      }
-    } else {
-      logger.debug("CJP: LS is not complete: {}", leafSet);
-      // sendTheMessage to leftmost and rightmost
-
-      NodeHandle left = null;
-      NodeHandle right = null;
-
-      synchronized(leafSet) {
-        int index = -leafSet.counterClockwiseSize();
-        if ((index != 0) && index != -leafSet.maxSize()/2) {
-          left = leafSet.get(index);
-        }
-        index = leafSet.clockwiseSize();
-        if ((index != 0) && index != leafSet.maxSize()/2) {
-          right = leafSet.get(index);
-        }
-      }
-      if (left != null) sendTheMessage(left, true);
-      if (right != null) sendTheMessage(right, true);
-    }
-  }
 
   /**
    * Sends a consistent join protocol message.
    * @param reply if the reason we are sending this message is just as a response
    */
   public void sendTheMessage(NodeHandle nodeHandle, boolean reply) {
-    // if we're not trying to go ready, no need to send out requests
-    if (!reply) {
-      if (!tryingToGoReady) return;
+    if (reply) {
+      sendProbeMessage(nodeHandle, true);
+    } else {
+      // if we're not trying to go ready, no need to send out requests
+      execute(joinState.handle(new JoinStateMachine.ProbeWanted<NodeHandle>(nodeHandle)));
     }
+  }
+
+  private void sendProbeMessage(NodeHandle nodeHandle, boolean reply) {
     logger.debug("CJP:  sendTheMessage({},{})", nodeHandle, reply);
 
     // TODO: repeat this message while the node is alive, so a rare message drop cannot stall going ready
@@ -811,15 +801,11 @@ public class ConsistentJoinProtocol extends PastryAppl implements JoinProtocol, 
 
   @Override
   public void nodeSetUpdate(NodeSetEventSource set, NodeHandle handle, boolean added) {
-    if (thePastryNode.isReady()) return;
     if (added) {
-      if (gotResponse.get(handle) == null) {
-        sendTheMessage(handle,false);
-      }
+      execute(joinState.handle(new JoinStateMachine.LeafSetMemberAdded<NodeHandle>(handle, thePastryNode::isReady)));
     } else {
-      doneProbing();
+      execute(joinState.handle(new JoinStateMachine.LeafSetMemberLost<NodeHandle>(leafSetView(), thePastryNode::isReady)));
     }
-
   }
 
   /**
@@ -827,6 +813,7 @@ public class ConsistentJoinProtocol extends PastryAppl implements JoinProtocol, 
    */
   @Override
   public void pastryNodeReady(PastryNode node, boolean ready) {
+    joinState.handle(new JoinStateMachine.NodeReadyChanged<NodeHandle>(ready));
     update((Object)node, Boolean.valueOf(ready));
   }
 
@@ -860,7 +847,7 @@ public class ConsistentJoinProtocol extends PastryAppl implements JoinProtocol, 
         }
 
         // Note, can't remove from the leafset, this is the LeafSetProtocol's job
-        doneProbing();
+        execute(joinState.handle(new JoinStateMachine.MemberDeclaredFaulty<NodeHandle>(leafSetView(), thePastryNode::isReady)));
       }
 
       if (NodeHandle.DECLARED_LIVE.equals(arg)) {
