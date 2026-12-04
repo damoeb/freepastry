@@ -12,7 +12,8 @@ Conventions: file references are relative to `modules/<module>/src/main/java/` u
 - **Q2 secure routing:** (b) opt-in per lookup; join, constrained-table maintenance and replica-set lookups always secure.
 - **Q3 signatures:** (c) the existing RSA-2048 node keys now, Ed25519 together with the short-lived certificates of C7.
 - **Q4 failure domain:** (b) CA-asserted certificate extension, config override, IP-prefix fallback.
-- **Other questions:** the recommendations stand until the user says otherwise: Q1 (b), Q5 (a), Q6 (b), Q7 (a after spike, else c), Q8 (c), Q9 (a), Q10 (a), Q11 (b), Q12 (c), Q13 (c), Q14 (a), Q15 (a).
+- **Q12 acceptance (2026-12-04, after P5):** secure lookups must succeed ≥ 0.99 at `f ≤ 0.2` for lookups whose true root is honest (`secureLookupSuccessHonestRoot`). A malicious root that drops the lookup is not reachable by any routing; Past covers it with redundant replica-set lookups (B3/C6).
+- **Other questions:** the recommendations stand until the user says otherwise: Q1 (b), Q5 (a), Q6 (b), Q7 (a after spike, else c), Q8 (c), Q9 (a), Q10 (a), Q11 (b), Q13 (c), Q14 (a), Q15 (a).
 
 ## 1. Goals and non-goals
 
