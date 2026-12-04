@@ -90,7 +90,11 @@ public final class JoinStateMachine<H> {
   /** The answer was adopted (or the selector stalled): probe the leaf set. A no-op while probing. */
   public record ProbingRequested<H>(LeafSetView<H> leafSet) implements Event<H> {}
 
-  /** The selector stalled for so long that other nodes may call this node faulty: the readiness is taken back. */
+  /**
+   * The selector stalled for so long that other nodes may call this node faulty: the readiness is taken back and the
+   * leaf set is probed again. Before an answer was accepted ({@link Phase#IDLE}, {@link Phase#JOINING}) there is
+   * neither a readiness to take back nor a leaf set to probe, and the join goes on as it was.
+   */
   public record StallDetected<H>() implements Event<H> {}
 
   /** The member answered a probe (or probed us). */
@@ -155,6 +159,9 @@ public final class JoinStateMachine<H> {
 
   /** Take the readiness back from the ready strategy, to start the join protocol's probing again. */
   public record RecoverReadyStrategy<H>() implements Action<H> {}
+
+  /** Ask the leaf set again, as {@link ProbingRequested} with the current leaf set does. */
+  public record ProbeLeafSetAgain<H>() implements Action<H> {}
 
   private Phase phase = Phase.IDLE;
   private int joinAttempt = 0;
@@ -268,10 +275,16 @@ public final class JoinStateMachine<H> {
   }
 
   private void onStallDetected(List<Action<H>> actions) {
+    // a node that is still joining has handed no readiness over and has no leaf set: its join retries must go on,
+    // or it never joins
+    if (phase == Phase.IDLE || phase == Phase.JOINING) {
+      return;
+    }
     if (phase == Phase.PROBING_LEAF_SET) {
       phase = Phase.NOT_READY;
     }
     actions.add(new RecoverReadyStrategy<>());
+    actions.add(new ProbeLeafSetAgain<>());
   }
 
   private void onProbeAnswered(ProbeAnswered<H> answer, List<Action<H>> actions) {

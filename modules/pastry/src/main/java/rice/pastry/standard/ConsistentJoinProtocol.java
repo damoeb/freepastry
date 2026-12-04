@@ -554,6 +554,7 @@ public class ConsistentJoinProtocol extends PastryAppl implements JoinProtocol, 
           thePastryNode.setReadyStrategy(thePastryNode.getDefaultReadyStrategy());
           thePastryNode.notifyReadyObservers();
         }
+        case JoinStateMachine.ProbeLeafSetAgain<NodeHandle> _ -> startProbing();
         default -> throw new IllegalStateException("an action that needs more than this protocol: " + action);
       }
     }
@@ -642,10 +643,8 @@ public class ConsistentJoinProtocol extends PastryAppl implements JoinProtocol, 
   public void otherNodesMaySuspectFaulty(int timeNotScheduled) {
     logger.warn("WARNING: CJP.otherNodesMaySuspectFaulty({})", timeNotScheduled);
     // recover the ownership of the readiness process
+    // and, once an answer was accepted, restart self: probe the leaf set again
     execute(joinState.handle(new JoinStateMachine.StallDetected<NodeHandle>()));
-
-    // restart self
-    startProbing();
   }
 
   /**

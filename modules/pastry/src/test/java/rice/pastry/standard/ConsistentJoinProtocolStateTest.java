@@ -242,7 +242,7 @@ class ConsistentJoinProtocolStateTest {
       return null;
     });
 
-    assertEquals(PEER_COUNT + 1, onSelector(() -> local.getLeafSet().size()).intValue());
+    assertEquals(PEER_COUNT + 1, ids(onSelector(() -> protocol.whoDoWeNeedAResponseFrom())).size(), "the root and the peers of its leaf set are asked");
     assertTrue(isProbing());
   }
 
