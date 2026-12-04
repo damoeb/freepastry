@@ -311,7 +311,7 @@ public class ReplicationImpl implements Replication, Application, Destructible {
    */
   @Override
   public void deliver(Id id, Message message) {
-    deliver(id, message, null);
+    deliver(id, message, (NodeHandle) null);
   }
 
   /**

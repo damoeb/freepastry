@@ -456,7 +456,7 @@ public class ScribeImpl implements Scribe, MaintainableScribe, Application, Node
    */
   @Override
   public void deliver(Id id, Message message) {
-    deliver(id, message, null);
+    deliver(id, message, (NodeHandle) null);
   }
 
   /**
