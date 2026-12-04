@@ -122,6 +122,28 @@ class AdversarialRingSmokeTest {
     assertNotWorseThanBaseline(metrics);
   }
 
+  @Test
+  @DisplayName("P5: with f = 0.2 fast-pinging row poisoners, colluders hold about their share of the constrained table, far less than of the proximity table in plain mode, and secure lookups succeed")
+  void constrainedTableHoldsNoMoreThanTheMaliciousShare() throws Exception {
+    Scenario.Builder cell = smokeCell().maliciousFraction(0.2)
+        .behaviours(new Behaviour.PoisonRows(), new Behaviour.FastPing()).secureLookups(true).constrainedTable(true);
+    RunMetrics certified = AdversarialRing.run(cell.build());
+    RunMetrics plain = AdversarialRing.run(cell.routing(Scenario.Routing.PLAIN).build());
+    BaselineTable.appendRun("smoke", certified);
+    BaselineTable.appendRun("smoke", plain);
+
+    // 40 colluders of 200 nodes: the constrained table holds the node closest to each point, whoever it is
+    for (RunMetrics metrics : new RunMetrics[] {certified, plain}) {
+      assertTrue(metrics.maliciousShareConstrainedTable() >= 0.12, metrics.toJsonLine());
+      assertTrue(metrics.maliciousShareConstrainedTable() <= 0.28, metrics.toJsonLine());
+      assertTrue(metrics.secureLookupSuccess() >= 0.99, metrics.toJsonLine());
+    }
+    // plain mode: the proximity table, with 3 handles per slot absent, is captured as the P0 baseline says (0.53)
+    assertTrue(plain.maliciousShareRoutingTable() >= plain.maliciousShareConstrainedTable() + 0.2, plain.toJsonLine());
+    assertTrue(certified.maliciousShareRoutingTable() >= certified.maliciousShareConstrainedTable() + 0.05,
+        certified.toJsonLine());
+  }
+
   /** The higher-is-better ratios must not fall below the recorded run by more than {@link #RATIO_SLACK}. */
   private static void assertNotWorseThanBaseline(RunMetrics metrics) throws Exception {
     Map<String, Map<String, Double>> baseline = BaselineTable.read(BaselineTable.SMOKE_RESOURCE);

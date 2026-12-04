@@ -93,6 +93,11 @@ final class HarnessApplication implements Application {
     return endpoint.routeSecure(key, new LookupRequest(lookupId, endpoint.getLocalNodeHandle()), null);
   }
 
+  /** The redundant retry of a secure lookup (design 2d): the root of {@code key} from verified receipts. */
+  CompletableFuture<NodeHandle> secureRoot(rice.pastry.Id key) {
+    return endpoint.secureLookup().root(key);
+  }
+
   @Override
   public void deliver(Id id, Message message) {
     if (message instanceof LookupRequest request) {

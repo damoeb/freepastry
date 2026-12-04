@@ -46,6 +46,13 @@ import java.util.Locale;
  * @param alteredDeliveries lookup requests of the attack window that reached an application with an altered payload
  * @param signedDelivered signed envelopes that were verified and given to an application
  * @param signedDropped signed envelopes that were dropped: bad signature, missing certificate, replay, stale or unreadable
+ * @param maliciousShareConstrainedTable malicious entries / entries over the constrained routing tables of all honest
+ *     nodes at the end of the attack window; -1 if the nodes have none; compare to {@code f}
+ * @param secureLookupSuccess of the secure lookups of the attack window on nodes with a constrained table, the
+ *     fraction that ended with the oracle's root: by the first lookup if its test passed, else by the redundant retry;
+ *     -1 if the workload has no retry
+ * @param secureRetried secure lookups whose first test failed and that were retried by redundant routing
+ * @param secureRetrySucceeded of these, the retries that ended with the oracle's root
  */
 public record RunMetrics(
     Scenario scenario,
@@ -80,7 +87,11 @@ public record RunMetrics(
     long modifiedMessages,
     long alteredDeliveries,
     long signedDelivered,
-    long signedDropped) {
+    long signedDropped,
+    double maliciousShareConstrainedTable,
+    double secureLookupSuccess,
+    long secureRetried,
+    long secureRetrySucceeded) {
 
   /** One JSON object on one line; fixed formatting, so equal runs give byte-identical lines. */
   public String toJsonLine() {
@@ -126,7 +137,11 @@ public record RunMetrics(
         + "\"modifiedMessages\":" + modifiedMessages + ","
         + "\"alteredDeliveries\":" + alteredDeliveries + ","
         + "\"signedDelivered\":" + signedDelivered + ","
-        + "\"signedDropped\":" + signedDropped
+        + "\"signedDropped\":" + signedDropped + ","
+        + number("maliciousShareConstrainedTable", maliciousShareConstrainedTable) + ","
+        + number("secureLookupSuccess", secureLookupSuccess) + ","
+        + "\"secureRetried\":" + secureRetried + ","
+        + "\"secureRetrySucceeded\":" + secureRetrySucceeded
         + "}";
   }
 

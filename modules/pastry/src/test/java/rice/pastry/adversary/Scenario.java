@@ -41,7 +41,8 @@ public record Scenario(
     Routing routing,
     boolean hasSecureLookups,
     double densityGamma,
-    boolean hasSignedLookups) {
+    boolean hasSignedLookups,
+    boolean hasConstrainedTable) {
 
   /** How the nodes route: as a certified node (the default, hardened, design 2a), or as a plain-mode node. */
   public enum Routing {
@@ -97,8 +98,8 @@ public record Scenario(
   public String cellLabel() {
     return "N=" + nodeCount + " f=" + maliciousFraction + " " + behaviourLabel() + " " + placement + " churn="
         + churnLabel() + (hasDomainOutageAtAttackStart ? " outage" : "") + (routing == Routing.PLAIN ? " routing=plain" : "")
-        + (hasSecureLookups ? " secure" : "") + (densityGamma > 0 ? " gamma=" + densityGamma : "")
-        + (hasSignedLookups ? " signed" : "");
+        + (hasSecureLookups ? " secure" : "") + (hasConstrainedTable ? " crt" : "")
+        + (densityGamma > 0 ? " gamma=" + densityGamma : "") + (hasSignedLookups ? " signed" : "");
   }
 
   /** Mutable builder with the defaults of the baseline matrix. */
@@ -125,6 +126,7 @@ public record Scenario(
     private boolean hasSecureLookups;
     private double densityGamma;
     private boolean hasSignedLookups;
+    private boolean hasConstrainedTable;
 
     Builder() {}
 
@@ -151,6 +153,7 @@ public record Scenario(
       hasSecureLookups = scenario.hasSecureLookups;
       densityGamma = scenario.densityGamma;
       hasSignedLookups = scenario.hasSignedLookups;
+      hasConstrainedTable = scenario.hasConstrainedTable;
     }
 
     public Builder seed(long value) {
@@ -273,12 +276,21 @@ public record Scenario(
       return this;
     }
 
+    /**
+     * The nodes keep a constrained routing table (design 2c) and the workload's secure lookups are retried by
+     * redundant routing (design 2d) when their failure test fails. Needs secure routing, which it turns on.
+     */
+    public Builder constrainedTable(boolean value) {
+      hasConstrainedTable = value;
+      return this;
+    }
+
     public Scenario build() {
       int lateJoins = lateJoinCount >= 0 ? lateJoinCount : Math.max(5, nodeCount / 20);
       return new Scenario(seed, nodeCount, maliciousFraction, placement, behaviours, churn, domainCount,
           domainRadiusFraction, hasDomainOutageAtAttackStart, lookupsPerSecond, lateJoins, joinIntervalMillis,
           stabiliseMillis, preAttackWindowMillis, attackWindowMillis, lookupDeadlineMillis, recoveryBucketMillis,
-          isByteEstimateEnabled, routing, hasSecureLookups, densityGamma, hasSignedLookups);
+          isByteEstimateEnabled, routing, hasSecureLookups, densityGamma, hasSignedLookups, hasConstrainedTable);
     }
   }
 }

@@ -5,6 +5,7 @@ import java.util.Comparator;
 import java.util.List;
 import rice.environment.random.RandomSource;
 import rice.pastry.Id;
+import rice.pastry.NodeHandle;
 import rice.pastry.PastryNode;
 import rice.pastry.routing.RouteMessage;
 import rice.pastry.secure.NodeSigner;
@@ -44,17 +45,25 @@ final class MaliciousSecureRouting extends SecureRouting {
     return true;
   }
 
+  /** A dropper answers no neighbour request either (design 2c): the verification of such a node times out. */
   @Override
-  protected List<Id> receiptLeafSetIds(Id key) {
-    if (!isForging || !colluders.isAttacking()) return super.receiptLeafSetIds(key);
-    List<Id> ring = new ArrayList<>();
-    for (Oracle.Member colluder : colluders.oracle().liveMalicious()) ring.add(colluder.id);
-    ring.sort(Comparator.naturalOrder());
-    int self = ring.indexOf(local.getNodeId());
-    List<Id> forged = new ArrayList<>();
+  protected boolean isAnsweringNeighbourRequests(Id key) {
+    return !colluders.isAttacking() || drop == null || drop.probability() < 1.0;
+  }
+
+  @Override
+  protected List<NodeHandle> receiptLeafSet(Id key) {
+    if (!isForging || !colluders.isAttacking()) return super.receiptLeafSet(key);
+    List<Oracle.Member> ring = new ArrayList<>(colluders.oracle().liveMalicious());
+    ring.sort(Comparator.comparing((Oracle.Member colluder) -> colluder.id));
+    int self = -1;
+    for (int i = 0; i < ring.size(); i++) {
+      if (ring.get(i).id.equals(local.getNodeId())) self = i;
+    }
+    List<NodeHandle> forged = new ArrayList<>();
     for (int offset = -FORGED_SIDE_SIZE; offset <= FORGED_SIDE_SIZE; offset++) {
       int index = self + offset;
-      if (index >= 0 && index < ring.size()) forged.add(ring.get(index));
+      if (index >= 0 && index < ring.size()) forged.add(ring.get(index).node.getLocalHandle());
     }
     return forged;
   }

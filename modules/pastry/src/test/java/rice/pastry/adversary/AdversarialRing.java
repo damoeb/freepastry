@@ -127,7 +127,8 @@ public final class AdversarialRing implements Colluders, HarnessApplication.List
       parameters.setInt("pastry_rtMax", parameters.getInt("pastry_rtMax_certified"));
       parameters.setBoolean("pastry_routing_hardened", true);
     }
-    parameters.setBoolean("pastry_secure_routing", scenario.hasSecureLookups() || scenario.hasSignedLookups());
+    parameters.setBoolean("pastry_secure_routing",
+        scenario.hasSecureLookups() || scenario.hasSignedLookups() || scenario.hasConstrainedTable());
     if (scenario.densityGamma() > 0) parameters.setDouble("pastry_secure_density_gamma", scenario.densityGamma());
     parameters.setLong("direct_simulator_start_time", SIMULATED_START_MILLIS);
     DirectTimeSource timeSource = new DirectTimeSource(parameters);
@@ -402,6 +403,12 @@ public final class AdversarialRing implements Colluders, HarnessApplication.List
     boolean isRootMalicious;
     /** the routing failure test of a secure lookup, once it has decided */
     @Nullable LookupVerdict verdict;
+    /** a secure lookup whose first test failed was retried by redundant routing (design 2d) */
+    boolean isRetried;
+    /** the secure lookup ended with the oracle's root: by the first test, or by the retry */
+    boolean isSecureSuccess;
+    /** the retry ended with the oracle's root */
+    boolean isRetrySuccess;
 
     Lookup(Id key, boolean isPreAttack, long sentAtMillis) {
       this.key = key;
@@ -424,8 +431,15 @@ public final class AdversarialRing implements Colluders, HarnessApplication.List
       origin.application.secureLookup(lookupId, lookup.key).whenComplete((verdict, failure) -> {
         if (failure != null) {
           result.completeExceptionally(failure);
+          return;
+        }
+        lookup.verdict = verdict;
+        if (!scenario.hasConstrainedTable()) return;
+        if (verdict.isPassed()) {
+          lookup.isSecureSuccess = isCurrentRoot(lookup.key, verdict.root());
         } else {
-          lookup.verdict = verdict;
+          lookup.isRetried = true;
+          retrySecurely(origin, lookup);
         }
       });
     } else if (scenario.hasSignedLookups()) {
@@ -433,6 +447,23 @@ public final class AdversarialRing implements Colluders, HarnessApplication.List
     } else {
       origin.application.lookup(lookupId, lookup.key);
     }
+  }
+
+  /** The redundant retry of a secure lookup whose test failed: the originator's {@code SecureLookup.root}. */
+  @SuppressWarnings("FutureReturnValueIgnored") // the callback records the outcome
+  private void retrySecurely(Oracle.Member origin, Lookup lookup) {
+    origin.application.secureRoot(lookup.key).whenComplete((root, failure) -> {
+      // a retry that finds no verified root is a failed lookup, not a failed run
+      if (failure == null && isCurrentRoot(lookup.key, root)) {
+        lookup.isRetrySuccess = true;
+        lookup.isSecureSuccess = true;
+      }
+    });
+  }
+
+  private boolean isCurrentRoot(Id key, rice.p2p.commonapi.@Nullable NodeHandle root) {
+    Oracle.Member trueRoot = oracle.root(key);
+    return root != null && trueRoot != null && trueRoot.id.equals(root.getId());
   }
 
   @Override
@@ -515,13 +546,15 @@ public final class AdversarialRing implements Colluders, HarnessApplication.List
   /** The routing-table and leaf-set metrics over the honest ready nodes. */
   private record TableSnapshot(double maliciousShareRoutingTable, double maliciousShareLeafSet,
       double routingTableDiversityMean, double routingTableDiversityP5, double leafSetDiversityMean,
-      double leafSetDiversityP5) {}
+      double leafSetDiversityP5, double maliciousShareConstrainedTable) {}
 
   private TableSnapshot snapshotTables() {
     long routingEntries = 0;
     long maliciousRoutingEntries = 0;
     long leafSetEntries = 0;
     long maliciousLeafSetEntries = 0;
+    long constrainedEntries = 0;
+    long maliciousConstrainedEntries = 0;
     List<Double> routingDiversity = new ArrayList<>();
     List<Double> leafSetDiversity = new ArrayList<>();
     for (Oracle.Member member : oracle.ready()) {
@@ -530,6 +563,13 @@ public final class AdversarialRing implements Colluders, HarnessApplication.List
       Collection<NodeHandle> leafSet = member.node.getLeafSet().getUniqueSet();
       routingEntries += routingTable.size();
       leafSetEntries += leafSet.size();
+      rice.pastry.secure.ConstrainedRoutingTable constrained = member.node.getConstrainedRoutingTable();
+      if (constrained != null) {
+        for (NodeHandle handle : constrained.asList()) {
+          constrainedEntries++;
+          if (oracle.isMalicious(handle)) maliciousConstrainedEntries++;
+        }
+      }
       for (NodeHandle handle : routingTable) if (oracle.isMalicious(handle)) maliciousRoutingEntries++;
       for (NodeHandle handle : leafSet) if (oracle.isMalicious(handle)) maliciousLeafSetEntries++;
       double routing = Metrics.normalisedDomainEntropy(routingTable, oracle, domains.domainCount());
@@ -539,7 +579,8 @@ public final class AdversarialRing implements Colluders, HarnessApplication.List
     }
     return new TableSnapshot(Metrics.ratio(maliciousRoutingEntries, routingEntries),
         Metrics.ratio(maliciousLeafSetEntries, leafSetEntries), Metrics.mean(routingDiversity),
-        Metrics.percentile5(routingDiversity), Metrics.mean(leafSetDiversity), Metrics.percentile5(leafSetDiversity));
+        Metrics.percentile5(routingDiversity), Metrics.mean(leafSetDiversity), Metrics.percentile5(leafSetDiversity),
+        Metrics.ratio(maliciousConstrainedEntries, constrainedEntries));
   }
 
   private void finish() {
@@ -556,7 +597,15 @@ public final class AdversarialRing implements Colluders, HarnessApplication.List
     long secureCorrect = 0;
     long secureFalseAlarms = 0;
     java.util.Map<String, Integer> falseAlarmCauses = new java.util.TreeMap<>();
+    long secureSuccesses = 0;
+    long retried = 0;
+    long retrySucceeded = 0;
     for (Lookup lookup : lookups) {
+      if (!lookup.isPreAttack && scenario.hasConstrainedTable() && scenario.hasSecureLookups()) {
+        if (lookup.isSecureSuccess) secureSuccesses++;
+        if (lookup.isRetried) retried++;
+        if (lookup.isRetrySuccess) retrySucceeded++;
+      }
       if (!lookup.isPreAttack && scenario.hasSecureLookups()) {
         boolean hasTestPassed = lookup.verdict != null && lookup.verdict.isPassed();
         if (lookup.isAnsweredCorrectly && lookup.isRootMalicious) {
@@ -606,8 +655,11 @@ public final class AdversarialRing implements Colluders, HarnessApplication.List
         Metrics.ratio(honestMessages, maliciousMessages), droppedMessages, misroutedMessages, notReadyAtAttackStart,
         scenario.hasSecureLookups() ? sent : 0, Metrics.ratio(secureDetected, secureFailed),
         scenario.hasSecureLookups() ? Metrics.ratio(secureFalseAlarms, secureCorrect) : -1,
-        secureFailed - secureDetected, causes(falseAlarmCauses), secureReceiptCount(true), secureReceiptCount(false), modifiedMessages, alteredDeliveries,
-        signedEnvelopeCount(false), signedEnvelopeCount(true)));
+        secureFailed - secureDetected, causes(falseAlarmCauses), secureReceiptCount(true), secureReceiptCount(false),
+        modifiedMessages, alteredDeliveries, signedEnvelopeCount(false), signedEnvelopeCount(true),
+        snapshot.maliciousShareConstrainedTable(),
+        scenario.hasConstrainedTable() && scenario.hasSecureLookups() ? Metrics.ratio(secureSuccesses, sent) : -1,
+        retried, retrySucceeded));
   }
 
   private static String causes(java.util.Map<String, Integer> causes) {
