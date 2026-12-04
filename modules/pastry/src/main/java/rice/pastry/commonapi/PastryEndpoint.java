@@ -40,6 +40,7 @@ package rice.pastry.commonapi;
 import org.slf4j.event.Level;
 import java.io.IOException;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -53,6 +54,7 @@ import rice.Executable;
 import rice.environment.Environment;
 import rice.p2p.commonapi.Application;
 import rice.p2p.commonapi.CancellableTask;
+import rice.p2p.commonapi.DeliveryContext;
 import rice.p2p.commonapi.DeliveryNotification;
 import rice.p2p.commonapi.Endpoint;
 import rice.p2p.commonapi.Id;
@@ -75,6 +77,8 @@ import rice.pastry.routing.RouteSet;
 import rice.pastry.routing.SendOptions;
 import rice.pastry.secure.LookupVerdict;
 import rice.pastry.secure.SecureRouting;
+import rice.pastry.secure.SignedDelivery;
+import rice.pastry.secure.SignedEnvelope;
 import rice.pastry.standard.StandardAddress;
 
 /**
@@ -95,7 +99,7 @@ public class PastryEndpoint extends PastryAppl implements Endpoint {
     public Message deserialize(InputBuffer buf, short type, int priority,
         NodeHandle sender) throws IOException {
       try {
-        return new PastryEndpointMessage(getAddress(),buf,appDeserializer,type, priority,(rice.pastry.NodeHandle)sender);
+        return new PastryEndpointMessage(getAddress(),buf,envelopeOrAppDeserializer,type, priority,(rice.pastry.NodeHandle)sender);
       } catch (IllegalArgumentException exception) {
         logger.warn("Unable to deserialize message of type {} {} {}", type, PastryEndpoint.this, appDeserializer);
         throw exception;
@@ -108,6 +112,31 @@ public class PastryEndpoint extends PastryAppl implements Endpoint {
    *
    * @param pn the pastry node that the application attaches to.
    */
+  /** reads the signed envelope (design 6) itself, and every other message with the application's deserializer */
+  private final MessageDeserializer envelopeOrAppDeserializer = (buf, type, priority, sender) -> {
+    if (type == SignedEnvelope.TYPE) {
+      return SignedEnvelope.build(buf, thePastryNode, thePastryNode.getEnvironment().getParameters().getInt("pastry_signed_max_payload_bytes"));
+    }
+    return this.appDeserializer.deserialize(buf, type, priority, sender);
+  };
+
+  /** the signed envelope service of this endpoint, made when it is first needed; null while the node has no secure routing */
+  private @Nullable SignedDelivery signedDelivery;
+
+  /**
+   * @return the signed envelope service of this endpoint (design 6): its counters say how many signed messages were
+   *     delivered and how many were dropped, and why; null if the node has no secure routing ({@code
+   *     pastry_secure_routing})
+   */
+  public synchronized @Nullable SignedDelivery getSignedDelivery() {
+    if (signedDelivery == null) {
+      SecureRouting secureRouting = thePastryNode.getSecureRouting();
+      if (secureRouting == null) return null;
+      signedDelivery = SignedDelivery.of(thePastryNode, secureRouting.signer());
+    }
+    return signedDelivery;
+  }
+
   public PastryEndpoint(PastryNode pn, Application application, String instance) {
     this(pn, application, instance, 0);
   }
@@ -180,6 +209,9 @@ public class PastryEndpoint extends PastryAppl implements Endpoint {
   public MessageReceipt route(Id key, RawMessage msg, NodeHandle hint, DeliveryNotification deliverAckToMe, Map<String, Object> options) {
     logger.trace("[{}] route {} to {}", thePastryNode, msg, key);
 
+    if (options != null && SendOptions.isSigned(options)) {
+      return routeSigned(key, msg, hint, deliverAckToMe, options);
+    }
     PastryEndpointMessage endpointMessage = new PastryEndpointMessage(this.getAddress(), msg, thePastryNode.getLocalHandle());
     return routeHelper(key, endpointMessage, hint, deliverAckToMe, options, null);
   }
@@ -196,6 +228,73 @@ public class PastryEndpoint extends PastryAppl implements Endpoint {
    *     has passed; fails with an {@link UnsupportedOperationException} if the node has no secure routing
    *     (plain mode without {@code pastry_secure_routing})
    */
+  /** The receipt of a signed message that is still being signed; it follows the receipt of the route once there is one. */
+  private static final class SigningReceipt implements MessageReceipt {
+    private final Id key;
+    private final RawMessage message;
+    private final @Nullable NodeHandle hint;
+    private volatile boolean isCancelled;
+    private volatile @Nullable MessageReceipt routed;
+
+    SigningReceipt(Id key, RawMessage message, @Nullable NodeHandle hint) {
+      this.key = key;
+      this.message = message;
+      this.hint = hint;
+    }
+
+    @Override
+    public boolean cancel() {
+      isCancelled = true;
+      MessageReceipt receipt = routed;
+      return receipt == null || receipt.cancel();
+    }
+
+    @Override
+    public Message getMessage() {
+      return message;
+    }
+
+    @Override
+    public Id getId() {
+      return key;
+    }
+
+    @Override
+    public NodeHandle getHint() {
+      return hint;
+    }
+  }
+
+  /**
+   * Signs the message on the processing thread, then routes the envelope. The receipt that is returned at once is
+   * cancelled with the route; a failed signature is reported as a failed send.
+   */
+  @SuppressWarnings("FutureReturnValueIgnored") // the callback routes, or reports the failure
+  private MessageReceipt routeSigned(Id key, RawMessage msg, NodeHandle hint, DeliveryNotification deliverAckToMe, Map<String, Object> options) {
+    SignedDelivery delivery = getSignedDelivery();
+    if (delivery == null) {
+      throw new IllegalStateException("this node has no secure routing: pastry_secure_routing is off, so it cannot sign");
+    }
+    if ((key == null) && (hint == null)) {
+      throw new IllegalArgumentException("key and hint are null!");
+    }
+    Id signedKey = key == null ? hint.getId() : key;
+    Map<String, Object> routeOptions = new HashMap<>(options);
+    routeOptions.remove(SendOptions.OPTION_SIGNED);
+    SigningReceipt receipt = new SigningReceipt(signedKey, msg, hint);
+    delivery.seal((rice.pastry.Id) signedKey, msg).whenComplete((envelope, failure) -> {
+      if (receipt.isCancelled) return;
+      if (failure != null) {
+        logger.warn("Could not sign {} for {}", msg, signedKey, failure);
+        if (deliverAckToMe != null) deliverAckToMe.sendFailed(receipt, failure instanceof Exception exception ? exception : new IOException(failure));
+        return;
+      }
+      PastryEndpointMessage endpointMessage = new PastryEndpointMessage(this.getAddress(), envelope, thePastryNode.getLocalHandle());
+      receipt.routed = routeHelper(key, endpointMessage, hint, deliverAckToMe, routeOptions.isEmpty() ? null : routeOptions, null);
+    });
+    return receipt;
+  }
+
   public CompletableFuture<LookupVerdict> routeSecure(Id key, RawMessage msg, NodeHandle hint) {
     if (thePastryNode.getSecureRouting() == null) {
       return CompletableFuture.failedFuture(new UnsupportedOperationException("this node has no secure routing: pastry_secure_routing is off"));
@@ -632,7 +731,18 @@ public class PastryEndpoint extends PastryAppl implements Endpoint {
           if (getNodeId().equals(nextHop.getNodeId())) {
             PastryEndpointMessage pMsg = (PastryEndpointMessage) routeMessage.unwrap(deserializer);
             logger.trace("[{}] deliver {} from {}", thePastryNode, pMsg, pMsg.getSenderId());
-            application.deliver(routeMessage.getTarget(), pMsg.getMessage(), routeMessage.getReceivedFrom());
+            DeliveryContext context = DeliveryContext.unsigned(routeMessage.getReceivedFrom());
+            Message delivered = pMsg.getMessage();
+            if (delivered instanceof SignedEnvelope envelope) {
+              SignedDelivery.Opened opened = openEnvelope(routeMessage, envelope);
+              if (opened == null) {
+                routeMessage.sendSuccess(thePastryNode.getLocalHandle());
+                return;
+              }
+              delivered = opened.message();
+              context = new DeliveryContext(routeMessage.getReceivedFrom(), opened.origin());
+            }
+            application.deliver(routeMessage.getTarget(), delivered, context);
             routeMessage.sendSuccess(thePastryNode.getLocalHandle());
           } else {
             // route the message
@@ -662,6 +772,16 @@ public class PastryEndpoint extends PastryAppl implements Endpoint {
    *
    * @param task The task to run on the processing thread
    */
+  /** Verifies a signed envelope that arrived for this node; null if it was dropped, which {@link SignedDelivery} counts. */
+  private SignedDelivery.@Nullable Opened openEnvelope(rice.pastry.routing.RouteMessage routeMessage, SignedEnvelope envelope) {
+    SignedDelivery delivery = getSignedDelivery();
+    SignedDelivery.Opened opened = delivery == null ? null : delivery.open(routeMessage.getTarget(), envelope, appDeserializer);
+    if (opened == null) {
+      thePastryNode.getEnvironment().getLogRateLimiter().at(logger, Level.INFO, "endpoint.signed-dropped").log("Dropping {}: it did not verify, or is a replay", envelope);
+    }
+    return opened;
+  }
+
   @Override
   public <R> CompletableFuture<R> process(Executable<R, ? extends Exception> task) {
     return thePastryNode.process(task);

@@ -43,6 +43,20 @@ pastry_secure_receipt_per_peer_burst = 10
 # secure lookups of this node that wait for a receipt at most; beyond it the oldest fails
 pastry_secure_max_pending_lookups = 1024
 
+# signed envelope (secure design 6, opt-in per message: PastryEndpoint.route with SendOptions.signed()): a signed
+# message is delivered only if its signature verifies and its (origin, nonce) is new within the replay window
+pastry_replay_window_millis = 120000
+# origins the replay window remembers (least recently used first out), and nonces it keeps per origin
+pastry_replay_max_origins = 10000
+pastry_replay_max_nonces_per_origin = 1024
+# the largest payload a signed envelope may carry when it is read from the wire
+pastry_signed_max_payload_bytes = 1048576
+# certificates of origins the receiver keeps (so the sender may omit them), and how many origins the sender tracks
+# as having received its certificate
+pastry_signed_certificate_cache_size = 1024
+# the sender repeats its certificate to a key at least this often: the receiver of a key may change with the ring
+pastry_signed_certificate_resend_millis = 60000
+
 # leafset size
 pastry_lSetSize = 24
 

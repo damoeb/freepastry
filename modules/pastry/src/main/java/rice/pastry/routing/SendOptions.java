@@ -36,6 +36,9 @@ advised of the possibility of such damage.
 *******************************************************************************/
 package rice.pastry.routing;
 
+import java.util.HashMap;
+import java.util.Map;
+
 
 /**
  * This is the options for a client to send messages.
@@ -112,6 +115,32 @@ public class SendOptions {
 
   public void setRedundantCopy(boolean isRedundantCopy) {
     redundantCopy = isRedundantCopy;
+  }
+
+  /** The key of the endpoint options that ask for a signed envelope, see {@link #signed()}. */
+  public static final String OPTION_SIGNED = "rice.pastry.routing.SendOptions.signed";
+
+  /**
+   * The options of a message that is sent in a signed envelope (design 6, message integrity): pass them as the
+   * {@code options} argument of {@code PastryEndpoint.route}. The node signs the message, the endpoint of the
+   * destination verifies it, drops it if the signature or the replay check fails, and passes the authenticated origin
+   * to the application in a {@link rice.p2p.commonapi.DeliveryContext}. Needs a node with secure routing
+   * ({@code pastry_secure_routing}, always on in certified mode).
+   */
+  public static Map<String, Object> signed() {
+    return signed(Map.of());
+  }
+
+  /** Like {@link #signed()}, in addition to the transport options in {@code options}. */
+  public static Map<String, Object> signed(Map<String, Object> options) {
+    Map<String, Object> signedOptions = new HashMap<>(options);
+    signedOptions.put(OPTION_SIGNED, true);
+    return Map.copyOf(signedOptions);
+  }
+
+  /** @return whether {@code options}, as passed to {@code PastryEndpoint.route}, ask for a signed envelope */
+  public static boolean isSigned(Map<String, Object> options) {
+    return Boolean.TRUE.equals(options.get(OPTION_SIGNED));
   }
 
 }

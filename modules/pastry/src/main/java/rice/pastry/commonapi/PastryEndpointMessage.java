@@ -46,6 +46,7 @@ import rice.p2p.commonapi.rawserialization.OutputBuffer;
 import rice.p2p.commonapi.rawserialization.RawMessage;
 import rice.pastry.NodeHandle;
 import rice.pastry.messaging.PastryRawMessage;
+import rice.pastry.secure.SignedEnvelope;
 
 /**
  * This class is an internal message to the commonapi gluecode.
@@ -81,6 +82,9 @@ public class PastryEndpointMessage extends PastryRawMessage {
   public static void checkRawType(RawMessage message) {
     if (message.getType() == 0) {
       throw new IllegalArgumentException("Message "+message+" is raw, but its type is 0, which is reserved.");
+    }
+    if (message.getType() == SignedEnvelope.TYPE && !(message instanceof SignedEnvelope)) {
+      throw new IllegalArgumentException("Message "+message+" has the type "+SignedEnvelope.TYPE+", which is reserved for signed envelopes.");
     }
   }
 
