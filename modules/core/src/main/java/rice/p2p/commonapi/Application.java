@@ -92,6 +92,20 @@ public interface Application {
   }
 
   /**
+   * Like {@link #deliver(Id, Message, NodeHandle)}, and also tells the application who sent the message: the origin
+   * that a signed message ({@code SendOptions.signed()}) proved by its signature. The endpoint calls this method; the
+   * default passes the previous hop on to {@link #deliver(Id, Message, NodeHandle)}, so an application that does not
+   * care about the origin needs no change.
+   *
+   * @param id The destination id of the message, null for a message sent directly to this node
+   * @param message The message being sent
+   * @param context where the message came from, see {@link DeliveryContext}
+   */
+  default void deliver(Id id, Message message, DeliveryContext context) {
+    deliver(id, message, context.previousHop());
+  }
+
+  /**
    * This method is invoked to inform the application that the given node
    * has either joined or left the neighbor set of the local node, as the set
    * would be returned by the neighborSet call.
