@@ -270,8 +270,8 @@ class ConsistentJoinProtocolStateTest {
   }
 
   @Test
-  @DisplayName("a node that is ready already does not hand over again when its leaf set answered after a stall")
-  void noHandoverWhenTheNodeIsReadyAlready() throws Exception {
+  @DisplayName("a node that is ready already does not hand over, and stops probing, when its leaf set answered after a stall")
+  void noHandoverAndNoProbingWhenTheNodeIsReadyAlready() throws Exception {
     onSelector(() -> {
       local.setReady();
       peers.forEach(local.getLeafSet()::put);
@@ -284,7 +284,8 @@ class ConsistentJoinProtocolStateTest {
     }
 
     assertEquals(0, nextReadyStrategy.startCount);
-    assertTrue(isProbing(), "the probing flag stays: only a node that is not ready goes ready");
+    assertFalse(isProbing(), "the node is ready, there is nothing left to wait for");
+    assertNull(onSelector(() -> protocol.retryTask), "the retry timer is stopped with it");
   }
 
   @Test

@@ -21,6 +21,7 @@ import rice.pastry.join.JoinStateMachine.AcceptedAnswerReceived;
 import rice.pastry.join.JoinStateMachine.Action;
 import rice.pastry.join.JoinStateMachine.AdoptAnswer;
 import rice.pastry.join.JoinStateMachine.CancelJoinRetries;
+import rice.pastry.join.JoinStateMachine.CancelRetryTimer;
 import rice.pastry.join.JoinStateMachine.EnsureRetryTimer;
 import rice.pastry.join.JoinStateMachine.Event;
 import rice.pastry.join.JoinStateMachine.HandOverReadiness;
@@ -239,6 +240,35 @@ class JoinStateMachinePropertyTest {
   }
 
   @Property
+  void aRetryThatSeesAReadyNodeEndsTheProbing(@ForAll("stepLists") List<Step> history, @ForAll("views") LeafSetView<Integer> view) {
+    JoinStateMachine<Integer> machine = machineAfter(history);
+    Assume.that(machine.isProbing());
+
+    machine.handle(new RetryDue<>(view, () -> true));
+
+    assertFalse(machine.isProbing());
+    assertEquals(Phase.READY, machine.phase());
+  }
+
+  @Property
+  void theLastAnswerEndsTheProbingOfANodeThatIsReadyAlready(@ForAll("views") LeafSetView<Integer> generated) {
+    LeafSetView<Integer> view = new LeafSetView<>(generated.window(), true, generated.hasFullWindow(), generated.leftEdge(), generated.rightEdge());
+    Assume.that(!view.window().isEmpty());
+    JoinStateMachine<Integer> machine = new JoinStateMachine<>();
+    machine.handle(new JoinInitiated<>(true));
+    machine.handle(new ProbingRequested<>(view));
+    List<Action<Integer>> actions = List.of();
+    for (Integer member : new HashSet<>(view.window())) {
+      actions = machine.handle(new ProbeAnswered<>(member, view, () -> true));
+    }
+
+    assertFalse(machine.isProbing());
+    assertEquals(Phase.READY, machine.phase());
+    assertTrue(actions.stream().noneMatch(action -> action instanceof HandOverReadiness<Integer>), "a ready node is not handed over");
+    assertTrue(actions.isEmpty() || actions.stream().anyMatch(action -> action instanceof CancelRetryTimer<Integer>));
+  }
+
+  @Property
   void theJoinAttemptCountsRequestsOnlyWhileJoining(@ForAll("stepLists") List<Step> steps) {
     JoinStateMachine<Integer> machine = new JoinStateMachine<>();
     for (Step step : steps) {
@@ -279,7 +309,8 @@ class JoinStateMachinePropertyTest {
       if (after == Phase.READY) {
         boolean isHandover = actions.stream().anyMatch(action -> action instanceof HandOverReadiness<Integer>);
         boolean isNodeReady = event instanceof NodeReadyChanged<Integer> changed && changed.isReady();
-        assertTrue(isHandover || isNodeReady, "entered READY through " + event);
+        boolean hasSeenReadyNode = before == Phase.PROBING_LEAF_SET && step.isNodeReady() != null && step.isNodeReady().answer;
+        assertTrue(isHandover || isNodeReady || hasSeenReadyNode, "entered READY through " + event);
       }
       if (after == Phase.NOT_READY) {
         assertTrue(event instanceof StallDetected<Integer> || (event instanceof NodeReadyChanged<Integer> changed && !changed.isReady()), "entered NOT_READY through " + event);
