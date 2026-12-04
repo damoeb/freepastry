@@ -84,6 +84,8 @@ public final class AdversarialRing implements Colluders, HarnessApplication.List
   private long honestBytes;
   private long droppedMessages;
   private long misroutedMessages;
+  private long modifiedMessages;
+  private long alteredDeliveries;
   private @Nullable TableSnapshot tables;
 
   /** Runs the scenario to its end and returns its metrics. */
@@ -125,7 +127,7 @@ public final class AdversarialRing implements Colluders, HarnessApplication.List
       parameters.setInt("pastry_rtMax", parameters.getInt("pastry_rtMax_certified"));
       parameters.setBoolean("pastry_routing_hardened", true);
     }
-    parameters.setBoolean("pastry_secure_routing", scenario.hasSecureLookups());
+    parameters.setBoolean("pastry_secure_routing", scenario.hasSecureLookups() || scenario.hasSignedLookups());
     if (scenario.densityGamma() > 0) parameters.setDouble("pastry_secure_density_gamma", scenario.densityGamma());
     parameters.setLong("direct_simulator_start_time", SIMULATED_START_MILLIS);
     DirectTimeSource timeSource = new DirectTimeSource(parameters);
@@ -168,6 +170,11 @@ public final class AdversarialRing implements Colluders, HarnessApplication.List
   @Override
   public void messageMisrouted() {
     misroutedMessages++;
+  }
+
+  @Override
+  public void messageModified() {
+    modifiedMessages++;
   }
 
   // ----- timeline -----
@@ -421,14 +428,17 @@ public final class AdversarialRing implements Colluders, HarnessApplication.List
           lookup.verdict = verdict;
         }
       });
+    } else if (scenario.hasSignedLookups()) {
+      origin.application.signedLookup(lookupId, lookup.key);
     } else {
       origin.application.lookup(lookupId, lookup.key);
     }
   }
 
   @Override
-  public boolean lookupArrived(long lookupId, Oracle.Member member) {
+  public boolean lookupArrived(long lookupId, Oracle.Member member, boolean isPayloadAltered) {
     Lookup lookup = lookups.get((int) lookupId);
+    if (isPayloadAltered && !lookups.get((int) lookupId).isPreAttack) alteredDeliveries++;
     if (member.isMalicious && isAttacking && dropsAtRoot(lookup.key)) {
       droppedMessages++;
       return false;
@@ -596,7 +606,8 @@ public final class AdversarialRing implements Colluders, HarnessApplication.List
         Metrics.ratio(honestMessages, maliciousMessages), droppedMessages, misroutedMessages, notReadyAtAttackStart,
         scenario.hasSecureLookups() ? sent : 0, Metrics.ratio(secureDetected, secureFailed),
         scenario.hasSecureLookups() ? Metrics.ratio(secureFalseAlarms, secureCorrect) : -1,
-        secureFailed - secureDetected, causes(falseAlarmCauses), secureReceiptCount(true), secureReceiptCount(false)));
+        secureFailed - secureDetected, causes(falseAlarmCauses), secureReceiptCount(true), secureReceiptCount(false), modifiedMessages, alteredDeliveries,
+        signedEnvelopeCount(false), signedEnvelopeCount(true)));
   }
 
   private static String causes(java.util.Map<String, Integer> causes) {
@@ -614,6 +625,16 @@ public final class AdversarialRing implements Colluders, HarnessApplication.List
     for (Oracle.Member member : oracle.everCreated()) {
       rice.pastry.secure.SecureRouting secureRouting = member.node.getSecureRouting();
       if (secureRouting != null) count += isRefused ? secureRouting.refusedReceiptCount() : secureRouting.ignoredReceiptCount();
+    }
+    return count;
+  }
+
+  /** The signed envelopes all nodes ever created delivered to their application, or dropped as not verified or a replay. */
+  private long signedEnvelopeCount(boolean isDropped) {
+    long count = 0;
+    for (Oracle.Member member : oracle.everCreated()) {
+      rice.pastry.secure.SignedDelivery delivery = member.application == null ? null : member.application.signedDelivery();
+      if (delivery != null) count += isDropped ? delivery.droppedCount() : delivery.openedCount();
     }
     return count;
   }

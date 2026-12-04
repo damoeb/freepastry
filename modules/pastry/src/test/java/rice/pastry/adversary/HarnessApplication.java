@@ -11,6 +11,10 @@ import rice.p2p.commonapi.RouteMessage;
 import rice.p2p.commonapi.rawserialization.OutputBuffer;
 import rice.p2p.commonapi.rawserialization.RawMessage;
 import rice.pastry.commonapi.PastryEndpoint;
+import rice.pastry.commonapi.PastryEndpointMessage;
+import rice.pastry.routing.SendOptions;
+import rice.pastry.secure.SignedDelivery;
+import rice.pastry.secure.SignedEnvelope;
 import rice.pastry.secure.LookupVerdict;
 
 /**
@@ -25,7 +29,7 @@ final class HarnessApplication implements Application {
   /** What the application reports to the harness. */
   interface Listener {
     /** A lookup request reached {@code member}; returns whether it answers. */
-    boolean lookupArrived(long lookupId, Oracle.Member member);
+    boolean lookupArrived(long lookupId, Oracle.Member member, boolean isPayloadAltered);
 
     void lookupAnswered(long lookupId, rice.pastry.Id claimedRoot);
   }
@@ -39,14 +43,49 @@ final class HarnessApplication implements Application {
     this.listener = listener;
     endpoint = (PastryEndpoint) member.node.buildEndpoint(this, INSTANCE);
     endpoint.setDeserializer((buf, type, priority, sender) -> {
-      // the direct simulator passes message objects, it never deserializes
-      throw new IOException("unexpected message type " + type);
+      // the direct simulator passes message objects; only the payload of a signed envelope is ever read
+      if (type != LookupRequest.TYPE) throw new IOException("unexpected message type " + type);
+      return LookupRequest.read(buf, (rice.pastry.NodeHandle) sender);
     });
     endpoint.register();
   }
 
   void lookup(long lookupId, rice.pastry.Id key) {
     endpoint.route(key, new LookupRequest(lookupId, endpoint.getLocalNodeHandle()), null);
+  }
+
+  /** A lookup request in a signed envelope (design 6): the root's endpoint verifies it before this application sees it. */
+  void signedLookup(long lookupId, rice.pastry.Id key) {
+    endpoint.route(key, new LookupRequest(lookupId, endpoint.getLocalNodeHandle()), null, null, SendOptions.signed());
+  }
+
+  /** @return the signed envelope service of this node's endpoint, null without secure routing */
+  SignedDelivery signedDelivery() {
+    return endpoint.getSignedDelivery();
+  }
+
+  /**
+   * What a {@link Behaviour.Modify} node does to a routed message: the payload of a lookup request, or of the signed
+   * envelope around one, is replaced by an altered one.
+   *
+   * @return whether {@code message} carried a lookup request and was altered
+   */
+  static boolean alterPayload(rice.pastry.routing.RouteMessage message) {
+    if (!(message.getInternalMessage() instanceof PastryEndpointMessage endpointMessage)) return false;
+    if (endpointMessage.getMessage() instanceof LookupRequest request) {
+      message.setMessage(request.altered());
+      return true;
+    }
+    if (endpointMessage.getMessage() instanceof SignedEnvelope envelope && envelope.payloadType() == LookupRequest.TYPE) {
+      byte[] payload = envelope.payload();
+      payload[payload.length - 1] = LookupRequest.ALTERED;
+      // a clever attacker makes the hash fit the payload; the signature still does not fit the hash
+      message.setMessage(new SignedEnvelope(envelope.origin(), envelope.certificate(), envelope.timestampMillis(),
+          envelope.nonce(), SignedEnvelope.hash(payload), envelope.signature(), envelope.payloadType(),
+          envelope.payloadPriority(), payload));
+      return true;
+    }
+    return false;
   }
 
   /** A secure lookup (design 2b); the future holds the verdict of its routing failure test. */
@@ -57,7 +96,7 @@ final class HarnessApplication implements Application {
   @Override
   public void deliver(Id id, Message message) {
     if (message instanceof LookupRequest request) {
-      if (listener.lookupArrived(request.lookupId, member)) {
+      if (listener.lookupArrived(request.lookupId, member, request.isAltered)) {
         endpoint.route(null, new LookupReply(request.lookupId, member.id), request.origin);
       }
     } else if (message instanceof LookupReply reply) {
@@ -76,12 +115,31 @@ final class HarnessApplication implements Application {
   /** A lookup, routed to its key. */
   static final class LookupRequest implements RawMessage {
     static final short TYPE = 1;
+    static final byte ALTERED = 1;
     final long lookupId;
     final NodeHandle origin;
+    /** a malicious hop changed the payload */
+    final boolean isAltered;
 
     LookupRequest(long lookupId, NodeHandle origin) {
+      this(lookupId, origin, false);
+    }
+
+    private LookupRequest(long lookupId, NodeHandle origin, boolean isAltered) {
       this.lookupId = lookupId;
       this.origin = origin;
+      this.isAltered = isAltered;
+    }
+
+    LookupRequest altered() {
+      return new LookupRequest(lookupId, origin, true);
+    }
+
+    /** Reads the payload of a signed envelope: the id of the sender stands in for its handle, which the envelope carries. */
+    static LookupRequest read(rice.p2p.commonapi.rawserialization.InputBuffer buf, rice.pastry.NodeHandle sender) throws IOException {
+      long lookupId = buf.readLong();
+      rice.pastry.Id.build(buf);
+      return new LookupRequest(lookupId, sender, buf.readByte() == ALTERED);
     }
 
     @Override
@@ -94,11 +152,12 @@ final class HarnessApplication implements Application {
       return TYPE;
     }
 
-    /** Only for the byte estimate: the id stands in for the origin's handle. */
+    /** The id stands in for the origin's handle: a signed envelope carries the handle itself, and the byte estimate needs no more. */
     @Override
     public void serialize(OutputBuffer buf) throws IOException {
       buf.writeLong(lookupId);
       origin.getId().serialize(buf);
+      buf.writeByte(isAltered ? ALTERED : 0);
     }
   }
 

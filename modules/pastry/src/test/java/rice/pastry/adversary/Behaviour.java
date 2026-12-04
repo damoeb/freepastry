@@ -113,6 +113,19 @@ public sealed interface Behaviour {
     }
   }
 
+  /**
+   * Change the payload of the routed application messages that pass: the message is replaced by one with an altered
+   * payload (a signed envelope keeps its signature and gets a payload and payload hash that fit each other). Without
+   * {@code SendOptions.signed()} the root's application gets the altered payload; with it the endpoint of the root
+   * drops the message.
+   */
+  record Modify() implements Behaviour {
+    @Override
+    public String label() {
+      return "Modify";
+    }
+  }
+
   /** Behave honestly for maintenance (joins): the dropping and misrouting apply to application traffic only. */
   record Selective() implements Behaviour {
     @Override

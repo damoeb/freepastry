@@ -22,4 +22,7 @@ interface Colluders {
 
   /** Counts a routed message a malicious node misrouted. */
   void messageMisrouted();
+
+  /** Counts a routed message a malicious node altered the payload of. */
+  void messageModified();
 }

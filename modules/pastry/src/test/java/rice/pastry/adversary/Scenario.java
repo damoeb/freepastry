@@ -40,7 +40,8 @@ public record Scenario(
     boolean isByteEstimateEnabled,
     Routing routing,
     boolean hasSecureLookups,
-    double densityGamma) {
+    double densityGamma,
+    boolean hasSignedLookups) {
 
   /** How the nodes route: as a certified node (the default, hardened, design 2a), or as a plain-mode node. */
   public enum Routing {
@@ -96,7 +97,8 @@ public record Scenario(
   public String cellLabel() {
     return "N=" + nodeCount + " f=" + maliciousFraction + " " + behaviourLabel() + " " + placement + " churn="
         + churnLabel() + (hasDomainOutageAtAttackStart ? " outage" : "") + (routing == Routing.PLAIN ? " routing=plain" : "")
-        + (hasSecureLookups ? " secure" : "") + (densityGamma > 0 ? " gamma=" + densityGamma : "");
+        + (hasSecureLookups ? " secure" : "") + (densityGamma > 0 ? " gamma=" + densityGamma : "")
+        + (hasSignedLookups ? " signed" : "");
   }
 
   /** Mutable builder with the defaults of the baseline matrix. */
@@ -122,6 +124,7 @@ public record Scenario(
     private Routing routing = Routing.CERTIFIED;
     private boolean hasSecureLookups;
     private double densityGamma;
+    private boolean hasSignedLookups;
 
     Builder() {}
 
@@ -147,6 +150,7 @@ public record Scenario(
       routing = scenario.routing;
       hasSecureLookups = scenario.hasSecureLookups;
       densityGamma = scenario.densityGamma;
+      hasSignedLookups = scenario.hasSignedLookups;
     }
 
     public Builder seed(long value) {
@@ -263,12 +267,18 @@ public record Scenario(
       return this;
     }
 
+    /** Every lookup request of the workload is sent with {@code SendOptions.signed()} (design 6). */
+    public Builder signedLookups(boolean value) {
+      hasSignedLookups = value;
+      return this;
+    }
+
     public Scenario build() {
       int lateJoins = lateJoinCount >= 0 ? lateJoinCount : Math.max(5, nodeCount / 20);
       return new Scenario(seed, nodeCount, maliciousFraction, placement, behaviours, churn, domainCount,
           domainRadiusFraction, hasDomainOutageAtAttackStart, lookupsPerSecond, lateJoins, joinIntervalMillis,
           stabiliseMillis, preAttackWindowMillis, attackWindowMillis, lookupDeadlineMillis, recoveryBucketMillis,
-          isByteEstimateEnabled, routing, hasSecureLookups, densityGamma);
+          isByteEstimateEnabled, routing, hasSecureLookups, densityGamma, hasSignedLookups);
     }
   }
 }

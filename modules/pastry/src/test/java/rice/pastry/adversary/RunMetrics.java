@@ -42,6 +42,10 @@ import java.util.Locale;
  *     {@code OUTCOME=count;...}
  * @param secureRefusedReceipts receipts the nodes did not send because they were over their receipt budget
  * @param secureIgnoredReceipts receipts that did not verify or answered no lookup
+ * @param modifiedMessages routed messages whose payload a malicious node altered
+ * @param alteredDeliveries lookup requests of the attack window that reached an application with an altered payload
+ * @param signedDelivered signed envelopes that were verified and given to an application
+ * @param signedDropped signed envelopes that were dropped: bad signature, missing certificate, replay, stale or unreadable
  */
 public record RunMetrics(
     Scenario scenario,
@@ -72,7 +76,11 @@ public record RunMetrics(
     long secureUndetected,
     String secureFalseAlarmCauses,
     long secureRefusedReceipts,
-    long secureIgnoredReceipts) {
+    long secureIgnoredReceipts,
+    long modifiedMessages,
+    long alteredDeliveries,
+    long signedDelivered,
+    long signedDropped) {
 
   /** One JSON object on one line; fixed formatting, so equal runs give byte-identical lines. */
   public String toJsonLine() {
@@ -114,7 +122,11 @@ public record RunMetrics(
         + "\"secureUndetected\":" + secureUndetected + ","
         + text("secureFalseAlarmCauses", secureFalseAlarmCauses) + ","
         + "\"secureRefusedReceipts\":" + secureRefusedReceipts + ","
-        + "\"secureIgnoredReceipts\":" + secureIgnoredReceipts
+        + "\"secureIgnoredReceipts\":" + secureIgnoredReceipts + ","
+        + "\"modifiedMessages\":" + modifiedMessages + ","
+        + "\"alteredDeliveries\":" + alteredDeliveries + ","
+        + "\"signedDelivered\":" + signedDelivered + ","
+        + "\"signedDropped\":" + signedDropped
         + "}";
   }
 

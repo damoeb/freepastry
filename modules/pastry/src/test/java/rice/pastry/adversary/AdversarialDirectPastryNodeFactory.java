@@ -75,7 +75,8 @@ final class AdversarialDirectPastryNodeFactory extends DirectPastryNodeFactory {
   @Override
   protected @Nullable RouterStrategy getRouterStrategy(PastryNode pn) {
     Scenario scenario = colluders.scenario();
-    if (isNextNodeMalicious && (scenario.has(Behaviour.Drop.class) || scenario.has(Behaviour.Misroute.class))) {
+    if (isNextNodeMalicious && (scenario.has(Behaviour.Drop.class) || scenario.has(Behaviour.Misroute.class)
+        || scenario.has(Behaviour.Modify.class))) {
       return new MaliciousRouterStrategy(pn, colluders);
     }
     return super.getRouterStrategy(pn);

@@ -22,6 +22,7 @@ final class MaliciousRouterStrategy implements RouterStrategy {
   private final Colluders colluders;
   private final Behaviour.@Nullable Drop drop;
   private final Behaviour.@Nullable Misroute misroute;
+  private final boolean isModifying;
   private final boolean isSelective;
 
   MaliciousRouterStrategy(PastryNode local, Colluders colluders) {
@@ -30,12 +31,14 @@ final class MaliciousRouterStrategy implements RouterStrategy {
     Scenario scenario = colluders.scenario();
     this.drop = scenario.behaviour(Behaviour.Drop.class);
     this.misroute = scenario.behaviour(Behaviour.Misroute.class);
+    this.isModifying = scenario.has(Behaviour.Modify.class);
     this.isSelective = scenario.has(Behaviour.Selective.class);
   }
 
   @Override
   public @Nullable NodeHandle pickNextHop(RouteMessage msg, Iterator<NodeHandle> candidates) {
     if (colluders.isAttacking() && attacks(msg)) {
+      if (isModifying && HarnessApplication.alterPayload(msg)) colluders.messageModified();
       Behaviour.Drop dropping = drop;
       if (dropping != null && (dropping.targetRange() == null || dropping.targetRange().containsId(msg.getTarget()))
           && colluders.random().nextDouble() < dropping.probability()) {
