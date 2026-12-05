@@ -29,6 +29,10 @@ import rice.selector.TimerTask;
  * A lookup succeeds if one copy reached an honest root, which with independent paths has probability about
  * {@code 1 - (1 - (1 - f)^h)^r}.
  *
+ * <p>The lookup ends as soon as every copy, and then every statement, has settled. At {@code
+ * pastry_secure_lookup_timeout_millis} it ends with what has settled by then: one honest copy suffices, so a lost copy
+ * does not fail the ones that answered. It fails only if no copy reached a root with a valid receipt.
+ *
  * <p>Selector thread only; the futures complete on it.
  */
 @SuppressWarnings("FutureReturnValueIgnored") // every callback completes the future that the caller holds
@@ -115,15 +119,6 @@ public final class RedundantRouting implements SecureLookup {
   }
 
   private void start(Id key, int k, CompletableFuture<NodeHandleSet> result) {
-    TimerTask timeout = new TimerTask() {
-      @Override
-      public void run() {
-        result.completeExceptionally(new SecureLookupFailedException("the lookup of " + key + " timed out"));
-      }
-    };
-    node.getEnvironment().getSelectorManager().schedule(timeout, config.lookupTimeoutMillis());
-    result.whenComplete((ignored, failure) -> timeout.cancel());
-
     List<NodeHandle> firstHops = firstHops();
     List<CompletableFuture<LookupVerdict>> copies = new ArrayList<>();
     if (firstHops.isEmpty()) {
@@ -132,25 +127,65 @@ public final class RedundantRouting implements SecureLookup {
     } else {
       for (NodeHandle firstHop : firstHops) copies.add(copySender.send(key, firstHop));
     }
-    CompletableFuture.allOf(copies.toArray(CompletableFuture[]::new)).whenComplete((ignored, failure) -> {
-      Map<Id, NodeHandle> dense = new LinkedHashMap<>();
-      Map<Id, NodeHandle> unconfirmed = new LinkedHashMap<>();
-      for (CompletableFuture<LookupVerdict> copy : copies) {
-        LookupVerdict verdict = copy.getNow(null);
-        if (verdict == null || verdict.root() == null) continue;
-        if (verdict.isPassed()) {
-          dense.putIfAbsent(verdict.root().getNodeId(), verdict.root());
-        } else if (isOnlyDensityFailure(verdict)) {
-          unconfirmed.putIfAbsent(verdict.root().getNodeId(), verdict.root());
+    // The lookup ends when every copy, and then every statement, has settled. At the lookup timeout it ends with what
+    // has settled by then: one honest copy suffices (Castro et al.), so a lost copy must not fail the ones that answered.
+    List<CompletableFuture<VerifiedNeighbours>> statements = new ArrayList<>();
+    TimerTask timeout = new TimerTask() {
+      @Override
+      public void run() {
+        if (result.isDone()) return;
+        Roots roots = rootsOf(copies);
+        if (roots.isEmpty()) {
+          result.completeExceptionally(new SecureLookupFailedException("the lookup of " + key + " timed out, none of "
+              + copies.size() + " redundant copies reached a root with a valid receipt"));
+        } else {
+          // statements that are still outstanding are left out, and so are those not yet asked for
+          finish(key, k, roots, statements, result);
         }
       }
-      if (dense.isEmpty() && unconfirmed.isEmpty()) {
+    };
+    node.getEnvironment().getSelectorManager().schedule(timeout, config.lookupTimeoutMillis());
+    result.whenComplete((ignored, failure) -> timeout.cancel());
+
+    CompletableFuture.allOf(copies.toArray(CompletableFuture[]::new)).whenComplete((ignored, failure) -> {
+      if (result.isDone()) return;
+      Roots roots = rootsOf(copies);
+      if (roots.isEmpty()) {
         result.completeExceptionally(new SecureLookupFailedException("none of " + copies.size()
             + " redundant copies of the lookup of " + key + " reached a root with a valid receipt"));
         return;
       }
-      collectNeighbours(key, k, new ArrayList<>(dense.values()), new ArrayList<>(unconfirmed.values()), result);
+      for (NodeHandle root : roots.verified()) statements.add(secureRouting.requestNeighbours(root, key));
+      CompletableFuture.allOf(statements.toArray(CompletableFuture[]::new)).whenComplete((done, statementFailure) -> {
+        if (!result.isDone()) finish(key, k, roots, statements, result);
+      });
     });
+  }
+
+  /** The roots of the copies that have settled with a receipt. */
+  private record Roots(List<NodeHandle> verified, List<NodeHandle> unconfirmed) {
+    boolean isEmpty() {
+      return verified.isEmpty() && unconfirmed.isEmpty();
+    }
+  }
+
+  /**
+   * @return the roots of the copies that have settled so far: {@code verified} passed the failure test, {@code
+   *     unconfirmed} failed its density test only
+   */
+  private static Roots rootsOf(List<CompletableFuture<LookupVerdict>> copies) {
+    Map<Id, NodeHandle> dense = new LinkedHashMap<>();
+    Map<Id, NodeHandle> unconfirmed = new LinkedHashMap<>();
+    for (CompletableFuture<LookupVerdict> copy : copies) {
+      LookupVerdict verdict = copy.getNow(null);
+      if (verdict == null || verdict.root() == null) continue;
+      if (verdict.isPassed()) {
+        dense.putIfAbsent(verdict.root().getNodeId(), verdict.root());
+      } else if (isOnlyDensityFailure(verdict)) {
+        unconfirmed.putIfAbsent(verdict.root().getNodeId(), verdict.root());
+      }
+    }
+    return new Roots(new ArrayList<>(dense.values()), new ArrayList<>(unconfirmed.values()));
   }
 
   /**
@@ -164,35 +199,31 @@ public final class RedundantRouting implements SecureLookup {
   }
 
   /**
-   * @param roots the roots whose receipts passed the failure test; their leaf sets are asked for and trusted
-   * @param unconfirmed the roots whose receipts failed the density test only: used for the places that the verified
-   *     nodes leave empty
+   * Completes {@code result} with the {@code k} closest nodes among the verified roots and the leaf sets of the
+   * statements that have settled and passed. The roots whose receipts failed the density test only fill the places
+   * that the verified nodes leave empty.
    */
-  private void collectNeighbours(Id key, int k, List<NodeHandle> roots, List<NodeHandle> unconfirmed,
+  private void finish(Id key, int k, Roots roots, List<CompletableFuture<VerifiedNeighbours>> statements,
       CompletableFuture<NodeHandleSet> result) {
-    List<CompletableFuture<VerifiedNeighbours>> statements = new ArrayList<>();
-    for (NodeHandle root : roots) statements.add(secureRouting.requestNeighbours(root, key));
-    CompletableFuture.allOf(statements.toArray(CompletableFuture[]::new)).whenComplete((ignored, failure) -> {
-      Map<Id, NodeHandle> verified = new LinkedHashMap<>();
-      for (NodeHandle root : roots) verified.putIfAbsent(root.getNodeId(), root);
-      for (CompletableFuture<VerifiedNeighbours> statement : statements) {
-        VerifiedNeighbours checked = statement.getNow(null);
-        if (checked == null || !checked.isPassed()) continue;
-        for (NodeHandle handle : checked.leafSet()) verified.putIfAbsent(handle.getNodeId(), handle);
-      }
-      NodeSet set = new NodeSet();
-      addClosest(set, verified.values(), key, k);
-      Map<Id, NodeHandle> rest = new LinkedHashMap<>();
-      for (NodeHandle handle : unconfirmed) {
-        if (!verified.containsKey(handle.getNodeId())) rest.put(handle.getNodeId(), handle);
-      }
-      addClosest(set, rest.values(), key, k);
-      if (set.size() == 0) {
-        result.completeExceptionally(new SecureLookupFailedException("no node near " + key + " passed the identity policy"));
-      } else {
-        result.complete(set);
-      }
-    });
+    Map<Id, NodeHandle> verified = new LinkedHashMap<>();
+    for (NodeHandle root : roots.verified()) verified.putIfAbsent(root.getNodeId(), root);
+    for (CompletableFuture<VerifiedNeighbours> statement : statements) {
+      VerifiedNeighbours checked = statement.getNow(null);
+      if (checked == null || !checked.isPassed()) continue;
+      for (NodeHandle handle : checked.leafSet()) verified.putIfAbsent(handle.getNodeId(), handle);
+    }
+    NodeSet set = new NodeSet();
+    addClosest(set, verified.values(), key, k);
+    Map<Id, NodeHandle> rest = new LinkedHashMap<>();
+    for (NodeHandle handle : roots.unconfirmed()) {
+      if (!verified.containsKey(handle.getNodeId())) rest.put(handle.getNodeId(), handle);
+    }
+    addClosest(set, rest.values(), key, k);
+    if (set.size() == 0) {
+      result.completeExceptionally(new SecureLookupFailedException("no node near " + key + " passed the identity policy"));
+    } else {
+      result.complete(set);
+    }
   }
 
   /** Adds the handles closest to {@code key}, closest first, that pass the identity policy, until the set has {@code k}. */
