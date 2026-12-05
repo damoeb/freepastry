@@ -15,6 +15,7 @@ import rice.pastry.Id;
 import rice.pastry.NodeHandle;
 import rice.pastry.NodeSet;
 import rice.pastry.PastryNode;
+import org.jspecify.annotations.Nullable;
 import rice.selector.TimerTask;
 
 /**
@@ -61,11 +62,24 @@ public final class RedundantRouting implements SecureLookup {
   private final PastryNode node;
   private final SecureRouting secureRouting;
   private final Config config;
+  private final CopySender copySender;
+
+  /** Sends one redundant copy of a lookup, handing it to {@code firstHop} (null: route it from this node). */
+  @FunctionalInterface
+  interface CopySender {
+    CompletableFuture<LookupVerdict> send(Id key, @Nullable NodeHandle firstHop);
+  }
 
   RedundantRouting(PastryNode node, SecureRouting secureRouting, Config config) {
+    this(node, secureRouting, config, (key, firstHop) -> secureRouting.lookupRoot(key, firstHop, true));
+  }
+
+  /** For tests that need a copy that gets lost. */
+  RedundantRouting(PastryNode node, SecureRouting secureRouting, Config config, CopySender copySender) {
     this.node = node;
     this.secureRouting = secureRouting;
     this.config = config;
+    this.copySender = copySender;
   }
 
   @Override
@@ -114,9 +128,9 @@ public final class RedundantRouting implements SecureLookup {
     List<CompletableFuture<LookupVerdict>> copies = new ArrayList<>();
     if (firstHops.isEmpty()) {
       // no neighbour to start at: one copy from here, through this node's own constrained table
-      copies.add(secureRouting.lookupRoot(key, null, true));
+      copies.add(copySender.send(key, null));
     } else {
-      for (NodeHandle firstHop : firstHops) copies.add(secureRouting.lookupRoot(key, firstHop, true));
+      for (NodeHandle firstHop : firstHops) copies.add(copySender.send(key, firstHop));
     }
     CompletableFuture.allOf(copies.toArray(CompletableFuture[]::new)).whenComplete((ignored, failure) -> {
       Map<Id, NodeHandle> dense = new LinkedHashMap<>();
