@@ -2,6 +2,12 @@
 
 A modular, open-source implementation of the [Pastry](http://freepastry.org/) peer-to-peer structured overlay network.
 
+[![A lookup on a FreePastry ring: the first route is dropped by a colluder, a redundant copy reaches the key's root and the root's signed receipt comes back](docs/pastry-ring.svg)](docs/pastry-ring.html)
+
+A secure lookup on a 32-node ring: the first route is dropped by a colluder, a redundant copy reaches the key's root, and the root sends back a signed receipt. Open [docs/pastry-ring.html](docs/pastry-ring.html) in a browser to pick your own source and key and to switch the colluders and the secure lookup on and off.
+
+The modernization of FreePastry is done by Claude, Anthropic's coding agent, working from written specifications, with the aim of state-of-the-art dependencies, a current runtime and maximum security. The security measures taken and planned are in [docs/SECURITY.md](docs/SECURITY.md).
+
 ## Requirements
 
 - Java 25 (LTS) or higher
@@ -178,6 +184,8 @@ The old `freepastry.params` logging parameters (`loglevel`, `<logger>_loglevel`,
 ## Documentation
 
 - Architecture overview for new developers (threading, transport stack, apps): [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
+- Interactive ring visualization: how a key is routed to its root, the leaf set and replica set, colluders and secure lookups: [docs/pastry-ring.html](docs/pastry-ring.html) (open it in a browser)
+- Security measures taken and planned, on one page: [docs/SECURITY.md](docs/SECURITY.md)
 - Slide deck "How FreePastry defends itself": how Pastry routes, use cases (joining, sending a message, storing an object), which attacks are stopped, which are not yet, and the accepted risks: [PDF](docs/presentation/freepastry-defence.pdf), [HTML with speaker notes](docs/presentation/freepastry-defence.html), [sources](docs/presentation/README.md)
 - Javadoc API documentation: run `./mvnw javadoc:aggregate`; the output is in `target/reports/apidocs/` (open `index.html`). `./mvnw compile javadoc:javadoc` writes one per module to `modules/<name>/target/reports/apidocs/`. It is generated, not committed.
 - Tutorial: `html/rawtutorial/index.html`, with the example sources in `modules/tutorials/src/main/java/rice/tutorial/`
