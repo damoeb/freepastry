@@ -108,7 +108,7 @@ java -cp modules/all/target/freepastry-2.1.0-jar-with-dependencies.jar rice.tuto
 
 ## Modules
 
-Every module has the group id `org.mpisws.p2p`, the version `2.1.0` and the artifact id `freepastry-<name>`. Each module depends only on the modules listed for it (and on what those depend on).
+The modules hold the applications described in [Applications](#applications). Every module has the group id `org.mpisws.p2p`, the version `2.1.0` and the artifact id `freepastry-<name>`. Each module depends only on the modules listed for it (and on what those depend on).
 
 | Module | Directory | Packages | Depends on |
 |---|---|---|---|
@@ -127,6 +127,127 @@ Every module has the group id `org.mpisws.p2p`, the version `2.1.0` and the arti
 | `freepastry-all` | `modules/all` | none: builds the jar with dependencies | all of the above |
 
 Tests live in the module whose code they test. A test that needs a higher module lives in the lowest module that sees everything it uses, for example `SSLTest` in pki and the Id-set tests in glacier. `MessageTypeRegistriesTest`, which checks every message type registry, is in tutorials because that module depends on all others. Some modules use other modules in test scope only: persistence, past and filetransfer test with pastry ids, and peerreview's replay programs use scribe. Shared test helpers (`TLTest` and `FreePorts` in transport, `CommonAPITest` and `RegressionRun` in pastry, the unit programs in core) ship in their module's test-jar.
+
+## Applications
+
+The applications are libraries, not standalone programs. Each one runs inside a Pastry node: you create a node with a `PastryNodeFactory`, construct the application on it (for example `new ScribeImpl(node, "myInstance")`), and boot the node. Every node in the ring that takes part runs its own instance of the application. The tutorials below show this end to end and are the quickest way to start each application.
+
+| Application | Module | Purpose | Entry point |
+|---|---|---|---|
+| **Pastry** | `freepastry-pastry` | The overlay itself: a self-organizing ring of nodes with 160-bit ids. It routes a message to the live node whose id is numerically closest to a key in O(log N) hops, and repairs its routing tables as nodes join and fail. All other applications build on it. | `SocketPastryNodeFactory`, `DirectPastryNodeFactory` (simulator) |
+| **PAST** | `freepastry-past` | Distributed hash table: `insert` stores an object on the k nodes closest to its id, `lookup` fetches it from the nearest replica. Content is immutable; a cache along the route speeds up repeated lookups. | `PastImpl(node, storageManager, replicas, instance)` |
+| **ExpiringPast** | `freepastry-past` | PAST with expiration times: objects are refreshed by their owner and garbage-collected after they expire. | `ExpiringPastImpl` |
+| **Replication** | `freepastry-past` | Keeps a set of keys replicated on the k closest nodes as the leaf set changes, by periodically comparing Bloom filters with neighbours. PAST uses it; you can use it for your own storage. | `ReplicationImpl(node, client, replicationFactor, instance)` |
+| **Scribe** | `freepastry-scribe` | Publish/subscribe and multicast: nodes subscribe to a topic, Scribe builds a multicast tree rooted at the node closest to the topic id, and `publish` delivers a message to all subscribers. It also supports anycast (deliver to one subscriber). | `ScribeImpl(node, instance)` |
+| **SplitStream** | `freepastry-scribe` | High-bandwidth streaming on top of Scribe: a channel is split into 16 stripes, each with its own tree, so the forwarding load is spread over all nodes instead of a few interior nodes. | `SplitStreamImpl(node, instance)` |
+| **Multiring** | `freepastry-multiring` | Lets one node be part of several Pastry rings (for example an organization ring and a global ring) and route between them with ring-qualified ids. | `MultiringNode(ringId, node)` |
+| **Glacier** | `freepastry-glacier` | Durable archival storage: objects are erasure-coded into fragments spread over many nodes, so they survive large correlated failures. | `GlacierImpl` |
+| **Aggregation** | `freepastry-glacier` | Bundles many small objects into larger aggregates before storing them in Glacier or PAST, which keeps the per-object overhead low. | `AggregationImpl` |
+| **PeerReview** | `freepastry-peerreview` | Accountability: each node keeps a tamper-evident, signed log of its messages; peers audit each other's logs and expose nodes that deviate from the protocol. | `PeerReviewImpl` |
+| **File transfer** | `freepastry-filetransfer` | Sends files and large byte buffers between two nodes over an application socket, with priorities and progress callbacks. | `FileTransferImpl` |
+
+### How they work
+
+Short descriptions; the classes, messages and parameters behind each one are in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#applications).
+
+#### Pastry
+
+- Every node has a random 160-bit id, and the ids form a ring. A key (any 160-bit id) belongs to the live node whose id is numerically closest to it: the key's root.
+- Each node keeps a **leaf set** (its 24 nearest neighbours on the ring, 12 on each side) and a **routing table**: one row per hex digit of the id, and in row *r* one node for each possible next digit among the nodes that share the first *r* digits with this node. Of the candidates for an entry, the node keeps one that is close in network latency.
+- To route, a node forwards the message to a node whose id shares at least one more leading digit with the key, or, once the key is within the leaf set's range, straight to the root. This takes about log₁₆ N hops: 3 for 4,000 nodes, 5 for a million.
+- A new node routes a join request to its own id. Each node on the way gives it a routing table row and the root gives it its leaf set. The node is ready once its whole leaf set has confirmed it. Leaf set leases and periodic maintenance repair the tables when nodes fail.
+- Optional secure routing has the root sign a receipt for a lookup, which the sender checks against the density of the ring.
+
+#### PAST and ExpiringPast
+
+- `insert` stores an object on the root of its id and the next k nodes around it (the replica set). `lookup` routes to the id and is answered by the first node on the route that holds the object, a replica or a cached copy; the requester can cache the result.
+- Objects are immutable. With `ContentHashPastContent`, the id is the hash of the data, so a fetched object can be checked.
+- Replication (below) keeps the k + 1 copies in place as nodes join and leave.
+- ExpiringPast adds an expiration time to each object. The owner extends it with `refresh`, and every node removes expired objects periodically.
+
+#### Replication
+
+- Each node keeps its keys on the k + 1 nodes closest to each key.
+- Every 10 minutes a node builds a Bloom filter of its keys for each id range it shares with a replica-set member and sends it. The other side answers with the keys it has and the sender lacks, and the node fetches them through its client (for example PAST).
+- Keys the node is no longer responsible for are handed back to the client for removal.
+
+#### Scribe
+
+- A topic is a 160-bit id. Its root, the node closest to that id, is the root of the topic's multicast tree.
+- `subscribe` routes towards the topic id. Every node on the path becomes a forwarder and adds the previous hop as a child, so the union of the paths forms the tree. A path stops early at the first node already in the tree.
+- `publish` routes the message to the root, which sends it down the tree to every subscriber.
+- `anycast` routes towards the topic and then visits tree members until one accepts the message.
+- The tree repairs itself: a node whose parent fails subscribes again.
+
+#### SplitStream
+
+- One Scribe tree carries all of its traffic through a few interior nodes, while the leaves only receive. SplitStream splits a channel into 16 stripes, each a Scribe topic of its own.
+- The stripe ids differ in their first hex digit. Because Pastry routes by prefix, a node is an interior forwarder mainly in the one stripe whose first digit matches its own id, and a leaf in the others. The forwarding load is therefore spread over all nodes.
+- The sender publishes each piece of data on one stripe, and a receiver subscribes to all 16. A node accepts at most 24 children across all stripes.
+
+#### Multiring
+
+- A node can belong to several rings at once, for example an organization's ring and a global ring. Ids become ring ids (a ring id plus a node id).
+- A node that belongs to two rings subscribes, in a Scribe topic of each ring, as a gateway to the other. A message for another ring is anycast to that topic, and a gateway member carries it across.
+
+#### Glacier
+
+- Each object is erasure-coded into many fragments, of which any few rebuild it. The fragments are stored on nodes spread over the whole ring, so the object survives even when a large part of the ring fails at once (for example a worm on one operating system).
+- A manifest with the hash of every fragment, signed by the object's owner, goes with each fragment. Nodes reject fragments whose manifest does not verify, and only the owner can extend an object's lifetime.
+- Nodes compare their fragments with their neighbours using Bloom filters, hand off fragments they are no longer responsible for, and rebuild lost fragments from the survivors.
+
+#### Aggregation
+
+- Storing every small object in Glacier separately would cost a manifest and many fragments each. Aggregation stores small objects in PAST right away for fast lookups, collects them in a local list, and periodically packs them into one aggregate that goes into Glacier.
+- An index records which aggregate holds which object. Aggregates whose objects have mostly expired are repacked.
+
+#### PeerReview
+
+- Every node keeps a tamper-evident log of the messages it sends and receives: each entry includes the hash of the previous one. With each message, it hands over an **authenticator**, a signed statement of the log's current head.
+- Each node has witnesses. They collect the node's authenticators and periodically audit it: they fetch a stretch of its log, check it against the authenticators (a node cannot rewrite its log without being caught) and replay it against a reference implementation of the protocol.
+- A node whose replay deviates, or that does not answer a challenge, is exposed with evidence that any correct node can verify.
+
+#### File transfer
+
+- Runs over an application socket between two nodes. `sendFile` and `sendMessage` split their data into chunks, and chunks of different transfers are interleaved by priority, so a small urgent message is not stuck behind a large file.
+- The receipt returned for each transfer reports progress and can cancel it. The receiver limits what a peer may announce (message, file and chunk sizes, transfers in progress) and closes a socket that stalls.
+
+### Start the applications
+
+Build the jar with dependencies first (see [Create JAR with Dependencies](#create-jar-with-dependencies)). The jar contains no SLF4J backend, so the tutorials only show their own console output. To also see FreePastry's log, add a backend to the classpath, for example the slf4j-simple jar that the build has already downloaded:
+
+```bash
+JAR=modules/all/target/freepastry-2.1.0-jar-with-dependencies.jar
+CP=$JAR:$HOME/.m2/repository/org/slf4j/slf4j-simple/2.0.20/slf4j-simple-2.0.20.jar
+```
+
+Networked tutorials take `localbindport bootIP bootPort [numNodes]`. The first node of a new ring boots from its own address; further nodes, in the same or another JVM or on another machine, boot from any running node. `numNodes` starts that many nodes in one JVM, on consecutive ports. For example, start a ring of 10 PAST nodes and add 5 more:
+
+```bash
+java -cp $CP rice.tutorial.past.PastTutorial 9001 <your-ip> 9001 10
+java -cp $CP rice.tutorial.past.PastTutorial 9100 <your-ip> 9001 5
+```
+
+Simulator tutorials (`-direct` or `DirectTutorial`) run all nodes in one JVM over a simulated network and need no ports.
+
+| Tutorial | Shows | Command (after `java -cp $CP`) |
+|---|---|---|
+| `rice.tutorial.lesson1.DistTutorial` | Starting one node and joining a ring | `rice.tutorial.lesson1.DistTutorial 9001 <boot-ip> 9001` |
+| `rice.tutorial.lesson3.DistTutorial` | A minimal application that routes messages by key and directly to a node | `rice.tutorial.lesson3.DistTutorial 9001 <boot-ip> 9001` |
+| `rice.tutorial.lesson4.DistTutorial` | Several nodes in one JVM | `rice.tutorial.lesson4.DistTutorial 9001 <boot-ip> 9001 10` |
+| `rice.tutorial.direct.DirectTutorial` | The same application on the network simulator | `rice.tutorial.direct.DirectTutorial 20` |
+| `rice.tutorial.deterministicsimulator.DirectTutorial` | A reproducible simulation from a seed | `rice.tutorial.deterministicsimulator.DirectTutorial 20 42` |
+| `rice.tutorial.past.PastTutorial` | PAST: insert objects, then look them up from other nodes | `rice.tutorial.past.PastTutorial 9001 <boot-ip> 9001 10` |
+| `rice.tutorial.scribe.ScribeTutorial` | Scribe: subscribe to a topic, publish and anycast | `rice.tutorial.scribe.ScribeTutorial 9001 <boot-ip> 9001 10` |
+| `rice.tutorial.splitstream.SplitStreamTutorial` | SplitStream: a channel with stripes | `rice.tutorial.splitstream.SplitStreamTutorial 9001 <boot-ip> 9001 10`, or `-direct 20` |
+| `rice.tutorial.lookup.LookupServiceTest` | Find the node responsible for an id | `rice.tutorial.lookup.LookupServiceTest 9001 <boot-ip> 9001 10` |
+| `rice.tutorial.sendfile.Tutorial` | File transfer between two nodes | `rice.tutorial.sendfile.Tutorial 9001 <boot-ip> 9001 2`, or `-direct 2` |
+| `rice.tutorial.appsocket.Tutorial` | Stream sockets between applications | `rice.tutorial.appsocket.Tutorial 9001 <boot-ip> 9001 2`, or `-direct 2` |
+| `rice.tutorial.timer.DistTutorial` | Scheduling periodic tasks on the selector thread | `rice.tutorial.timer.DistTutorial 9001 <boot-ip> 9001` |
+| `rice.tutorial.ssl.DistTutorial` | Nodes that authenticate each other with TLS | `rice.tutorial.ssl.DistTutorial 9001 <boot-ip> 9001 <keystore.p12>` |
+| `rice.tutorial.transportlayer.DistTutorial` | Adding your own transport layer (here a bandwidth limiter) | `rice.tutorial.transportlayer.DistTutorial 9001 <boot-ip> 9001 10 1000` |
+
+The step-by-step explanations for these programs are in `html/rawtutorial/index.html`, and their sources are in `modules/tutorials/src/main/java/rice/tutorial/`. Glacier, Aggregation, Multiring and PeerReview have no tutorial; their tests (`modules/<module>/src/test/java`) show how to set them up.
 
 ## Project Structure
 
@@ -223,61 +344,6 @@ What an unauthenticated id may and may not do in certified mode:
 Limits: authentication is by node id: the certificate proves the id, and a node may change its address and keep its id. A handle is admitted at an address only once that address presented the id's certificate, but the address a peer connects from is not authenticated beyond that. An unverified id is only upgraded by a direct TLS connection with that peer, so a colluding neighbour can advertise ids it does not own, but they stay out of the routing table and leaf set; the CA signs node certificates directly (no intermediate CAs, no revocation list; a certificate stops working when it expires, so issue short validity periods), and the trust anchor is whatever CA certificate is in the node's keystore.
 
 TLS covers sockets only: liveness pings and pongs and network-info probes, which still go over UDP, are unauthenticated and unencrypted (in certified mode nothing above them uses UDP, see above). See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#cryptography).
-
-## Applications
-
-The applications are libraries, not standalone programs. Each one runs inside a Pastry node: you create a node with a `PastryNodeFactory`, construct the application on it (for example `new ScribeImpl(node, "myInstance")`), and boot the node. Every node in the ring that takes part runs its own instance of the application. The tutorials below show this end to end and are the quickest way to start each application.
-
-| Application | Module | Purpose | Entry point |
-|---|---|---|---|
-| **Pastry** | `freepastry-pastry` | The overlay itself: a self-organizing ring of nodes with 160-bit ids. It routes a message to the live node whose id is numerically closest to a key in O(log N) hops, and repairs its routing tables as nodes join and fail. All other applications build on it. | `SocketPastryNodeFactory`, `DirectPastryNodeFactory` (simulator) |
-| **PAST** | `freepastry-past` | Distributed hash table: `insert` stores an object on the k nodes closest to its id, `lookup` fetches it from the nearest replica. Content is immutable; a cache along the route speeds up repeated lookups. | `PastImpl(node, storageManager, replicas, instance)` |
-| **ExpiringPast** | `freepastry-past` | PAST with expiration times: objects are refreshed by their owner and garbage-collected after they expire. | `ExpiringPastImpl` |
-| **Replication** | `freepastry-past` | Keeps a set of keys replicated on the k closest nodes as the leaf set changes, by periodically comparing Bloom filters with neighbours. PAST uses it; you can use it for your own storage. | `ReplicationImpl(node, client, replicationFactor, instance)` |
-| **Scribe** | `freepastry-scribe` | Publish/subscribe and multicast: nodes subscribe to a topic, Scribe builds a multicast tree rooted at the node closest to the topic id, and `publish` delivers a message to all subscribers. It also supports anycast (deliver to one subscriber). | `ScribeImpl(node, instance)` |
-| **SplitStream** | `freepastry-scribe` | High-bandwidth streaming on top of Scribe: a channel is split into 16 stripes, each with its own tree, so the forwarding load is spread over all nodes instead of a few interior nodes. | `SplitStreamImpl(node, instance)` |
-| **Multiring** | `freepastry-multiring` | Lets one node be part of several Pastry rings (for example an organization ring and a global ring) and route between them with ring-qualified ids. | `MultiringNode(ringId, node)` |
-| **Glacier** | `freepastry-glacier` | Durable archival storage: objects are erasure-coded into fragments spread over many nodes, so they survive large correlated failures. | `GlacierImpl` |
-| **Aggregation** | `freepastry-glacier` | Bundles many small objects into larger aggregates before storing them in Glacier or PAST, which keeps the per-object overhead low. | `AggregationImpl` |
-| **PeerReview** | `freepastry-peerreview` | Accountability: each node keeps a tamper-evident, signed log of its messages; peers audit each other's logs and expose nodes that deviate from the protocol. | `PeerReviewImpl` |
-| **File transfer** | `freepastry-filetransfer` | Sends files and large byte buffers between two nodes over an application socket, with priorities and progress callbacks. | `FileTransferImpl` |
-
-### Start the applications
-
-Build the jar with dependencies first (see [Create JAR with Dependencies](#create-jar-with-dependencies)). The jar contains no SLF4J backend, so the tutorials only show their own console output. To also see FreePastry's log, add a backend to the classpath, for example the slf4j-simple jar that the build has already downloaded:
-
-```bash
-JAR=modules/all/target/freepastry-2.1.0-jar-with-dependencies.jar
-CP=$JAR:$HOME/.m2/repository/org/slf4j/slf4j-simple/2.0.20/slf4j-simple-2.0.20.jar
-```
-
-Networked tutorials take `localbindport bootIP bootPort [numNodes]`. The first node of a new ring boots from its own address; further nodes, in the same or another JVM or on another machine, boot from any running node. `numNodes` starts that many nodes in one JVM, on consecutive ports. For example, start a ring of 10 PAST nodes and add 5 more:
-
-```bash
-java -cp $CP rice.tutorial.past.PastTutorial 9001 <your-ip> 9001 10
-java -cp $CP rice.tutorial.past.PastTutorial 9100 <your-ip> 9001 5
-```
-
-Simulator tutorials (`-direct` or `DirectTutorial`) run all nodes in one JVM over a simulated network and need no ports.
-
-| Tutorial | Shows | Command (after `java -cp $CP`) |
-|---|---|---|
-| `rice.tutorial.lesson1.DistTutorial` | Starting one node and joining a ring | `rice.tutorial.lesson1.DistTutorial 9001 <boot-ip> 9001` |
-| `rice.tutorial.lesson3.DistTutorial` | A minimal application that routes messages by key and directly to a node | `rice.tutorial.lesson3.DistTutorial 9001 <boot-ip> 9001` |
-| `rice.tutorial.lesson4.DistTutorial` | Several nodes in one JVM | `rice.tutorial.lesson4.DistTutorial 9001 <boot-ip> 9001 10` |
-| `rice.tutorial.direct.DirectTutorial` | The same application on the network simulator | `rice.tutorial.direct.DirectTutorial 20` |
-| `rice.tutorial.deterministicsimulator.DirectTutorial` | A reproducible simulation from a seed | `rice.tutorial.deterministicsimulator.DirectTutorial 20 42` |
-| `rice.tutorial.past.PastTutorial` | PAST: insert objects, then look them up from other nodes | `rice.tutorial.past.PastTutorial 9001 <boot-ip> 9001 10` |
-| `rice.tutorial.scribe.ScribeTutorial` | Scribe: subscribe to a topic, publish and anycast | `rice.tutorial.scribe.ScribeTutorial 9001 <boot-ip> 9001 10` |
-| `rice.tutorial.splitstream.SplitStreamTutorial` | SplitStream: a channel with stripes | `rice.tutorial.splitstream.SplitStreamTutorial 9001 <boot-ip> 9001 10`, or `-direct 20` |
-| `rice.tutorial.lookup.LookupServiceTest` | Find the node responsible for an id | `rice.tutorial.lookup.LookupServiceTest 9001 <boot-ip> 9001 10` |
-| `rice.tutorial.sendfile.Tutorial` | File transfer between two nodes | `rice.tutorial.sendfile.Tutorial 9001 <boot-ip> 9001 2`, or `-direct 2` |
-| `rice.tutorial.appsocket.Tutorial` | Stream sockets between applications | `rice.tutorial.appsocket.Tutorial 9001 <boot-ip> 9001 2`, or `-direct 2` |
-| `rice.tutorial.timer.DistTutorial` | Scheduling periodic tasks on the selector thread | `rice.tutorial.timer.DistTutorial 9001 <boot-ip> 9001` |
-| `rice.tutorial.ssl.DistTutorial` | Nodes that authenticate each other with TLS | `rice.tutorial.ssl.DistTutorial 9001 <boot-ip> 9001 <keystore.p12>` |
-| `rice.tutorial.transportlayer.DistTutorial` | Adding your own transport layer (here a bandwidth limiter) | `rice.tutorial.transportlayer.DistTutorial 9001 <boot-ip> 9001 10 1000` |
-
-The step-by-step explanations for these programs are in `html/rawtutorial/index.html`, and their sources are in `modules/tutorials/src/main/java/rice/tutorial/`. Glacier, Aggregation, Multiring and PeerReview have no tutorial; their tests (`modules/<module>/src/test/java`) show how to set them up.
 
 ## License
 
