@@ -1,0 +1,326 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FreePastry Ring Routing</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Hanken+Grotesk:wght@300;400;600;800&display=swap">
+<style>
+/* VOICE work: a technical explainer for developers and reviewers
+   IDEA an atlas plate of the id space: the ring is the map, a lookup is a route drawn on it
+   PICTURE a live 32-node ring; a key's route hop by hop, leaf set and replica set marked, colluders and secure lookup switchable
+   COLOUR deep sea #0a2540 in both themes, sky #8fd3ff for the ring, white, signal pink #ff5c8a for the route, lavender #b79cff for colluders
+   TYPE Hanken Grotesk 300 large titles + Hanken Grotesk text
+   LAYOUT title across the top; ring left, controls and hop list right; note band and stack table below; stacks under 760px */
+:root{color-scheme:dark;--bg:#0a2540;--deep:#071a2e;--ink:#ffffff;--soft:#b9cde0;--sky:#8fd3ff;--pink:#ff5c8a;--bad:#b79cff;--line:rgba(143,211,255,.22)}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:24px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "Hanken Grotesk",system-ui,-apple-system,"Segoe UI",sans-serif;overflow-x:clip}
+.band{padding-block:clamp(28px,4vw,56px);padding-left:max(5vw,16px);padding-right:max(5vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+h1{font-weight:300;font-size:clamp(32px,4.6vw,52px);line-height:1.05;letter-spacing:-.02em;margin:0 0 10px;text-wrap:balance}
+h2{font-weight:600;font-size:24px;line-height:1.15;letter-spacing:-.01em;margin:0 0 12px;text-wrap:balance}
+p{margin:0 0 12px;max-width:68ch}
+.lede{color:var(--soft);font-size:17px}
+a{color:var(--sky)}
+a:focus-visible,button:focus-visible,select:focus-visible,input:focus-visible,label:focus-within{outline:2px solid var(--pink);outline-offset:2px}
+.main{display:grid;grid-template-columns:minmax(0,1.45fr) minmax(0,1fr);gap:clamp(16px,3vw,40px);align-items:start;margin-top:22px}
+.fig{position:relative;aspect-ratio:1/1;max-height:720px;width:100%}
+.fig>svg{position:absolute;inset:0;width:100%;height:100%}
+svg text{font-family:inherit;paint-order:stroke;stroke:var(--bg);stroke-width:4px}
+.panel{background:var(--deep);border:1px solid var(--line);border-radius:10px;padding:18px}
+.row{display:flex;flex-wrap:wrap;gap:10px;align-items:end;margin-bottom:12px}
+.row>div{display:grid;gap:4px;flex:1 1 9em}
+label{font-size:14px;color:var(--soft)}
+select,input[type=text]{font:16px/1.2 ui-monospace,"SF Mono",Menlo,monospace;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:6px;min-height:44px;padding:8px 10px;width:100%}
+button{font-family:inherit;font-weight:600;font-size:15px;line-height:1;color:var(--bg);background:var(--sky);border:0;border-radius:6px;min-height:44px;padding:0 16px;cursor:pointer}
+button:hover{background:#fff}
+.tog{display:flex;gap:10px;align-items:center;min-height:44px;color:var(--ink);font-size:15px;cursor:pointer;border-radius:6px}
+.tog input{width:20px;height:20px;accent-color:var(--pink)}
+.out{font-size:17px;font-weight:600;margin:14px 0 8px;min-height:2.6em}
+.out.ok{color:var(--ink)}.out.fail{color:var(--bad)}
+ol.hops{list-style:none;margin:0;padding:0;border-top:1px solid var(--line)}
+ol.hops li{display:grid;grid-template-columns:2.2em minmax(0,1fr);gap:4px 8px;padding:8px 0;border-bottom:1px solid var(--line);font-size:14px}
+.n{font-weight:800;color:var(--pink);font-variant-numeric:tabular-nums}
+.id{font:15px ui-monospace,"SF Mono",Menlo,monospace;white-space:nowrap}
+.id b{color:var(--pink);font-weight:700}
+.why{grid-column:2;color:var(--soft)}
+.legend{display:flex;flex-wrap:wrap;gap:8px 18px;margin-top:12px;font-size:14px;color:var(--soft)}
+.legend span{display:inline-flex;gap:6px;align-items:center}
+.sw{width:22px;height:4px;border-radius:2px;display:inline-block}
+.dot{width:12px;height:12px;border-radius:50%;display:inline-block}
+.note{background:var(--sky);color:var(--bg)}
+.note h2{font-weight:800;font-size:clamp(24px,3vw,34px);line-height:1.1}
+.note p{font-size:18px;max-width:72ch}
+.note a{color:var(--bg);font-weight:600}
+.cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:clamp(18px,3vw,40px)}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{text-align:left;padding:7px 10px 7px 0;border-bottom:1px solid rgba(10,37,64,.25);vertical-align:top}
+th{font-weight:600}
+td.v{white-space:nowrap;font-variant-numeric:tabular-nums}
+.how{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,250px),1fr));gap:22px 32px}
+.how h3{font-size:18px;margin:0 0 6px;font-weight:600}
+.how p{color:var(--soft);font-size:16px}
+footer{color:var(--soft);font-size:14px;border-top:1px solid var(--line)}
+@media(max-width:760px){.main{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:600px){table{font-size:13px}th,td{padding:6px 4px}.stack thead{display:none}.stack tr{display:grid;padding-block:8px;border-bottom:1px solid rgba(10,37,64,.25)}.stack td{display:flex;justify-content:space-between;gap:12px;border:0;padding:2px 0}.stack td::before{content:attr(data-l);font-weight:600}}
+@media(prefers-reduced-motion:no-preference){.route{stroke-dasharray:var(--len);stroke-dashoffset:var(--len);animation:draw .9s ease-out forwards}@keyframes draw{to{stroke-dashoffset:0}}}
+</style>
+</head>
+<body>
+<section class="band"><div class="wrap">
+  <h1>How a key finds its root in a FreePastry ring</h1>
+  <p class="lede">Every node and every key is a number on one circular id space. A lookup moves one hex digit closer to the key per hop, so it reaches the node whose id is numerically closest, the key's root, in about log<sub>16</sub>&nbsp;N hops. Pick a source node or a key, or click a node on the ring.</p>
+  <div class="main">
+    <div class="fig" id="fig"><svg id="ring" role="img" aria-label="Pastry ring with the route of the chosen lookup"></svg></div>
+    <div class="panel">
+      <div class="row">
+        <div><label for="src">Source node</label><select id="src"></select></div>
+        <div><label for="key">Key (8 hex digits)</label><input type="text" id="key" maxlength="8" spellcheck="false" autocomplete="off"></div>
+        <button id="rnd" type="button">Random key</button>
+      </div>
+      <label class="tog"><input type="checkbox" id="bad"> 20 % of nodes are colluders that drop lookups</label>
+      <label class="tog"><input type="checkbox" id="sec"> Secure lookup: signed root receipt, redundant copies</label>
+      <div class="out" id="out" aria-live="polite"></div>
+      <ol class="hops" id="hops"></ol>
+      <div class="legend">
+        <span><i class="sw" style="background:var(--pink)"></i>route</span>
+        <span><i class="sw" style="background:var(--sky)"></i>redundant copy</span>
+        <span><i class="sw" style="background:#fff"></i>source's leaf set</span>
+        <span><i class="dot" style="background:#fff"></i>replica set of the key</span>
+        <span><i class="dot" style="background:var(--bad)"></i>colluder</span>
+      </div>
+    </div>
+  </div>
+  <p class="lede" style="margin-top:14px;font-size:14px">Simplified model: 32 nodes, ids cut to their first 8 of 40 hex digits, every node knows one candidate per routing-table slot, leaf set of 4 on each side. The routing rules are the ones FreePastry uses.</p>
+</div></section>
+
+<section class="band note"><div class="wrap cols">
+  <div>
+    <h2>Modernized by Claude, from written specs</h2>
+    <p>Every change in this modernization of FreePastry is made by Claude, Anthropic's coding agent, working from written specifications and design documents. The aim is state-of-the-art dependencies, a current runtime and maximum security. Each fix comes with a test that fails on the code before it.</p>
+    <p>The security measures taken and planned are listed in <a href="SECURITY.md">docs/SECURITY.md</a>.</p>
+  </div>
+  <div class="scroll">
+    <table class="stack">
+      <thead><tr><th>Part</th><th>Now</th></tr></thead>
+      <tbody>
+        <tr><td data-l="Part">Runtime</td><td data-l="Now" class="v">Java 25 LTS</td></tr>
+        <tr><td data-l="Part">Build</td><td data-l="Now" class="v">Maven 3.10.0, checksum-pinned wrapper</td></tr>
+        <tr><td data-l="Part">Crypto and PKI</td><td data-l="Now" class="v">Bouncy Castle 1.86, TLS 1.3 only</td></tr>
+        <tr><td data-l="Part">Logging</td><td data-l="Now" class="v">SLF4J 2.0.20</td></tr>
+        <tr><td data-l="Part">Static analysis</td><td data-l="Now" class="v">Error Prone 2.50.0, NullAway 0.14.2</td></tr>
+        <tr><td data-l="Part">Tests</td><td data-l="Now" class="v">JUnit 6.1.3, jqwik 1.10.2, ArchUnit 1.5.1</td></tr>
+        <tr><td data-l="Part">Fuzzing</td><td data-l="Now" class="v">Jazzer 0.30.0</td></tr>
+        <tr><td data-l="Part">Supply chain</td><td data-l="Now" class="v">CycloneDX SBOM, OSV-Scanner</td></tr>
+      </tbody>
+    </table>
+  </div>
+</div></section>
+
+<section class="band"><div class="wrap">
+  <h2>What the picture shows</h2>
+  <div class="how">
+    <div><h3>Ids and roots</h3><p>A node id is 160 bits, 40 hex digits. In certified mode the CA picks it with SecureRandom and binds it to an X.509 certificate, so a node cannot choose where on the ring it sits.</p></div>
+    <div><h3>Routing table</h3><p>Row <i>r</i> holds nodes that share <i>r</i> digits with this node and differ in the next. Each hop uses the row of the shared prefix and the key's next digit, so the shared prefix grows by at least one digit per hop.</p></div>
+    <div><h3>Leaf set</h3><p>The nearest nodes on each side. Once the key falls inside a node's leaf set, the next hop is the member numerically closest to the key, and that member is the root. The replica set of a key is the root and its nearest neighbours.</p></div>
+    <div><h3>Secure lookup</h3><p>The root signs a receipt with its leaf set; the originator checks the signature, that the root is closest, and the set's density. If the check fails or times out, copies go out over the constrained routing table on different first hops.</p></div>
+  </div>
+</div></section>
+
+<footer class="band"><div class="wrap">FreePastry 2.1.0 on <code>master</code>. Sources: <code>docs/ARCHITECTURE.md</code>, <code>docs/security/SECURE-DESIGN.md</code>, <code>docs/SECURITY.md</code>.</div></footer>
+
+<script>
+{
+const SPACE = 2 ** 32, N = 32, LEAF = 4, REPL = 4;
+let seed = 20261206;
+const rnd = () => (seed = seed * 16807 % 2147483647) / 2147483647;
+const idSet = new Set();
+while (idSet.size < N) idSet.add(Math.floor(rnd() * SPACE));
+const nodes = [...idSet].sort((a, b) => a - b).map((id, i) => ({ id, i, bad: false }));
+const order = nodes.map(n => n.i).sort(() => rnd() - .5);
+order.slice(0, Math.round(N * .2)).forEach(i => { nodes[i].bad = true; });
+
+const hex = n => n.toString(16).padStart(8, '0');
+const shared = (a, b) => { const x = hex(a), y = hex(b); let k = 0; while (k < 8 && x[k] === y[k]) k++; return k; };
+const cw = (a, b) => ((b - a) % SPACE + SPACE) % SPACE;
+const dist = (a, b) => Math.min(cw(a, b), cw(b, a));
+const closest = (key, list) => list.reduce((best, n) => {
+  const d = dist(n.id, key), e = dist(best.id, key);
+  return d < e || (d === e && n.id < best.id) ? n : best;
+});
+const at = i => nodes[((i % N) + N) % N];
+const leafSet = n => { const l = []; for (let j = 1; j <= LEAF; j++) l.push(at(n.i - j), at(n.i + j)); return l; };
+const inLeafRange = (n, key) => cw(at(n.i - LEAF).id, key) <= cw(at(n.i - LEAF).id, at(n.i + LEAF).id);
+const mix = (a, b) => ((a ^ (b * 2654435761)) >>> 0) % 9973;
+
+function slot(cur, key) {
+  const l = shared(cur.id, key);
+  return { l, list: nodes.filter(n => n !== cur && shared(n.id, key) > l && shared(n.id, cur.id) === l) };
+}
+function next(cur, key, constrained) {
+  if (inLeafRange(cur, key)) {
+    const c = closest(key, [cur, ...leafSet(cur)]);
+    return c === cur ? null : { node: c, why: 'leaf set: numerically closest to the key' };
+  }
+  const { l, list } = slot(cur, key);
+  if (list.length) {
+    let pick;
+    if (constrained) {
+      const p = parseInt(hex(key).slice(0, l + 1) + hex(cur.id).slice(l + 1), 16);
+      pick = closest(p, list);
+    } else pick = list[mix(cur.id, l) % list.length];
+    return { node: pick, why: `routing table row ${l}, digit ${hex(key)[l]}` + (constrained ? ' (constrained entry)' : '') };
+  }
+  const closer = nodes.filter(n => shared(n.id, key) >= l && dist(n.id, key) < dist(cur.id, key));
+  return closer.length ? { node: closest(key, closer), why: 'rare case: any known node closer to the key' } : null;
+}
+function route(from, key, constrained, first) {
+  const path = [{ node: from, why: 'source' }];
+  let cur = from;
+  if (first) { path.push(first); cur = first.node; }
+  for (let guard = 0; guard < 20; guard++) {
+    if (useBad() && cur !== from && cur.bad) return { path, dropped: cur };
+    const h = next(cur, key, constrained);
+    if (!h) break;
+    path.push(h); cur = h.node;
+  }
+  if (useBad() && cur !== from && cur.bad) return { path, dropped: cur };
+  return { path, root: cur };
+}
+
+const $ = id => document.getElementById(id);
+const svg = $('ring'), src = $('src'), keyIn = $('key'), out = $('out'), hopsEl = $('hops');
+const useBad = () => $('bad').checked;
+src.innerHTML = nodes.map(n => `<option value="${n.i}">${hex(n.id)}</option>`).join('');
+const state = { src: 3, key: 0 };
+const newKey = () => { state.key = Math.floor(rnd() * SPACE); keyIn.value = hex(state.key); };
+newKey();
+src.value = String(state.src);
+
+function compute() {
+  const from = nodes[state.src], key = state.key, sec = $('sec').checked;
+  const trueRoot = closest(key, nodes);
+  const ri = trueRoot.i, replicas = [trueRoot];
+  for (let j = 1; replicas.length < REPL; j++) {
+    const a = at(ri - j), b = at(ri + j);
+    [a, b].sort((x, y) => dist(x.id, key) - dist(y.id, key)).forEach(n => { if (replicas.length < REPL) replicas.push(n); });
+  }
+  const main = route(from, key, false, null);
+  const copies = [];
+  if (sec && !main.root) {
+    const firsts = [];
+    const { l, list } = slot(from, key);
+    list.forEach(n => firsts.push({ node: n, why: `routing table row ${l}, other candidate` }));
+    leafSet(from).sort((a, b) => dist(a.id, key) - dist(b.id, key)).forEach(n => firsts.push({ node: n, why: 'leaf set neighbour as first hop' }));
+    const used = new Set([main.path[1]?.node]);
+    for (const f of firsts) {
+      if (copies.length >= 3) break;
+      if (used.has(f.node) || f.node === from) continue;
+      used.add(f.node);
+      copies.push(route(from, key, true, f));
+    }
+  }
+  return { from, key, sec, trueRoot, replicas, main, copies };
+}
+
+function render() {
+  const r = compute();
+  const W = svg.clientWidth, H = svg.clientHeight;
+  if (!W || !H) return;
+  const cx = W / 2, cy = H / 2, R = Math.min(W, H) / 2 - (W < 520 ? 44 : 64);
+  const pos = (id, rad = R) => { const a = id / SPACE * 2 * Math.PI - Math.PI / 2; return [cx + rad * Math.cos(a), cy + rad * Math.sin(a)]; };
+  const curve = (a, b) => {
+    const [x1, y1] = pos(a.id), [x2, y2] = pos(b.id);
+    const mx = (x1 + x2) / 2, my = (y1 + y2) / 2, k = .45;
+    return `M${x1},${y1} Q${mx + (cx - mx) * k},${my + (cy - my) * k} ${x2},${y2}`;
+  };
+  const arc = (centre, list, rad) => {
+    const offs = list.map(n => ((n.i - centre.i + N + N / 2) % N) - N / 2);
+    const a = at(centre.i + Math.min(...offs)).id, b = at(centre.i + Math.max(...offs)).id;
+    const [x1, y1] = pos(a, rad), [x2, y2] = pos(b, rad);
+    return `M${x1},${y1} A${rad},${rad} 0 ${cw(a, b) > SPACE / 2 ? 1 : 0} 1 ${x2},${y2}`;
+  };
+  let s = `<defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0L10,5L0,10z" fill="#ff5c8a"/></marker>
+    <marker id="ac" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0L10,5L0,10z" fill="#8fd3ff"/></marker></defs>`;
+  s += `<circle cx="${cx}" cy="${cy}" r="${R}" fill="none" stroke="rgba(143,211,255,.3)" stroke-width="1.5"/>`;
+  [['0', 0], ['4…', SPACE / 4], ['8…', SPACE / 2], ['c…', SPACE * 3 / 4]].forEach(([t, id]) => {
+    const [x, y] = pos(id, R - 48);
+    s += `<text x="${x}" y="${y + 5}" text-anchor="middle" font-size="14" fill="#b9cde0">${t}</text>`;
+  });
+  const leaves = [r.from, ...leafSet(r.from)];
+  s += `<path d="${arc(r.from, leaves, R + 14)}" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round" opacity=".85"/>`;
+  s += `<path d="${arc(r.trueRoot, r.replicas, R + 24)}" fill="none" stroke="#ff5c8a" stroke-width="2" stroke-dasharray="2 5" stroke-linecap="round"/>`;
+  r.copies.forEach(c => { for (let j = 1; j < c.path.length; j++) s += `<path d="${curve(c.path[j - 1].node, c.path[j].node)}" fill="none" stroke="#8fd3ff" stroke-width="2" stroke-dasharray="6 5" marker-end="url(#ac)"/>`; });
+  for (let j = 1; j < r.main.path.length; j++) s += `<path class="route" style="--len:2000" d="${curve(r.main.path[j - 1].node, r.main.path[j].node)}" fill="none" stroke="#ff5c8a" stroke-width="3.5" marker-end="url(#ah)"/>`;
+  const okCopy = r.copies.find(c => c.root);
+  const receiptFrom = r.sec ? (r.main.root || okCopy?.root) : null;
+  if (receiptFrom && receiptFrom !== r.from) s += `<path d="${curve(receiptFrom, r.from)}" fill="none" stroke="#fff" stroke-width="1.5" stroke-dasharray="1 5" stroke-linecap="round"/>`;
+  const [kx, ky] = pos(r.key, R + 38), [kx2, ky2] = pos(r.key, R - 8);
+  s += `<line x1="${kx2}" y1="${ky2}" x2="${kx}" y2="${ky}" stroke="#ff5c8a" stroke-width="2"/>`;
+  const [lx, ly] = pos(r.key, R + 42), ka = r.key / SPACE * 2 * Math.PI - Math.PI / 2, kc = Math.cos(ka);
+  s += `<text x="${lx}" y="${ly + 5 + Math.sin(ka) * 8}" text-anchor="${kc < -.3 ? 'end' : kc > .3 ? 'start' : 'middle'}" font-size="14" font-weight="700" fill="#ff5c8a">key</text>`;
+  const onRoute = new Map(); r.main.path.forEach((h, j) => { if (!onRoute.has(h.node)) onRoute.set(h.node, j); });
+  nodes.forEach(n => {
+    const [x, y] = pos(n.id), rep = r.replicas.includes(n), isSrc = n === r.from;
+    const fill = useBad() && n.bad ? '#b79cff' : rep ? '#ffffff' : '#0a2540';
+    const stroke = isSrc ? '#ff5c8a' : useBad() && n.bad ? '#b79cff' : '#8fd3ff';
+    s += `<g class="nd" data-i="${n.i}" style="cursor:pointer"><circle cx="${x}" cy="${y}" r="16" fill="transparent"/><circle cx="${x}" cy="${y}" r="${isSrc ? 8 : 6}" fill="${fill}" stroke="${stroke}" stroke-width="${isSrc ? 3 : 2}"/><title>${hex(n.id)}${n.bad && useBad() ? ' (colluder)' : ''}</title></g>`;
+  });
+  [...r.copies.map(c => c.dropped), r.main.dropped].filter(Boolean).forEach(n => {
+    const [x, y] = pos(n.id, R - 20);
+    s += `<path d="M${x - 6},${y - 6}L${x + 6},${y + 6}M${x + 6},${y - 6}L${x - 6},${y + 6}" stroke="#b79cff" stroke-width="3" stroke-linecap="round"/>`;
+  });
+  onRoute.forEach((j, n) => {
+    if (j === 0) return;
+    const [x, y] = pos(n.id, R - 24 - (j % 2) * 4);
+    s += `<circle cx="${x}" cy="${y}" r="10" fill="#ff5c8a"/><text x="${x}" y="${y + 4.5}" text-anchor="middle" font-size="13" font-weight="800" fill="#0a2540" style="stroke:none">${j}</text>`;
+  });
+  svg.innerHTML = s;
+
+  const mark = (id, key) => { const h = hex(id), k = shared(id, key); return `<b>${h.slice(0, k)}</b>${h.slice(k)}`; };
+  hopsEl.innerHTML = r.main.path.map((h, j) => `<li><span class="n">${j}</span><span class="id">${mark(h.node.id, r.key)}${h.node.bad && useBad() ? ' · colluder' : ''}</span><span class="why">${h.why}</span></li>`).join('');
+  const rootTxt = n => `<span class="id">${hex(n.id)}</span>`;
+  let msg, ok = true;
+  const hopsN = r.main.path.length - 1;
+  if (r.main.root) {
+    const right = r.main.root === r.trueRoot;
+    msg = `Reached root ${rootTxt(r.main.root)} in ${hopsN} hop${hopsN === 1 ? '' : 's'}${r.sec ? '; its signed receipt checks out' : ''}.` + (right ? '' : ' (not the true root)');
+  } else if (!r.sec) {
+    ok = false;
+    msg = `Dropped at colluder ${rootTxt(r.main.dropped)}. Without a secure lookup the originator only sees a timeout.`;
+  } else if (okCopy) {
+    msg = `First route dropped at ${rootTxt(r.main.dropped)}; no receipt came back. A redundant copy reached root ${rootTxt(okCopy.root)} and its receipt checks out.`;
+  } else {
+    ok = false;
+    msg = r.trueRoot.bad
+      ? `The root ${rootTxt(r.trueRoot)} is itself a colluder, so no route can reach an honest root. The caller asks the replica set instead.`
+      : `The route and ${r.copies.length} copies were all dropped. The lookup fails visibly instead of silently.`;
+  }
+  out.className = 'out ' + (ok ? 'ok' : 'fail');
+  out.innerHTML = msg;
+}
+
+src.addEventListener('change', () => { state.src = +src.value; render(); });
+keyIn.addEventListener('input', () => {
+  const v = keyIn.value.trim().toLowerCase();
+  if (/^[0-9a-f]{8}$/.test(v)) { state.key = parseInt(v, 16); keyIn.removeAttribute('aria-invalid'); render(); }
+  else keyIn.setAttribute('aria-invalid', 'true');
+});
+$('rnd').addEventListener('click', () => { newKey(); render(); });
+$('bad').addEventListener('change', render);
+$('sec').addEventListener('change', render);
+svg.addEventListener('click', e => {
+  const g = e.target.closest('.nd');
+  if (!g) return;
+  state.src = +g.dataset.i; src.value = String(state.src); render();
+});
+const ringObserver = new ResizeObserver(render);
+ringObserver.observe(svg);
+render();
+}
+</script>
+</body>
+</html>
