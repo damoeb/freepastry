@@ -7,12 +7,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 import net.jqwik.api.Arbitraries;
 import net.jqwik.api.Arbitrary;
-import net.jqwik.api.Assume;
 import net.jqwik.api.Combinators;
 import net.jqwik.api.ForAll;
 import net.jqwik.api.Property;
@@ -78,6 +78,109 @@ class JoinStateMachinePropertyTest {
         member.injectNull(0.3),
         member.injectNull(0.3))
         .as(LeafSetView::new);
+  }
+
+  /** a view whose window names at least one member, built so, not filtered */
+  @Provide
+  Arbitrary<LeafSetView<Integer>> nonEmptyViews() {
+    Arbitrary<Integer> member = Arbitraries.integers().between(0, MEMBER_COUNT - 1);
+    return Combinators.combine(
+        member.list().ofMinSize(1).ofMaxSize(MAX_WINDOW_SIZE),
+        Arbitraries.of(true, false),
+        Arbitraries.of(true, false),
+        member.injectNull(0.3),
+        member.injectNull(0.3))
+        .as(LeafSetView::new);
+  }
+
+  /** a view that is neither complete nor a full window, so that no answer to it can end the probing */
+  @Provide
+  Arbitrary<LeafSetView<Integer>> growingViews() {
+    Arbitrary<Integer> member = Arbitraries.integers().between(0, MEMBER_COUNT - 1);
+    return Combinators.combine(member.list().ofMaxSize(MAX_WINDOW_SIZE), member.injectNull(0.3), member.injectNull(0.3))
+        .as((window, leftEdge, rightEdge) -> new LeafSetView<>(window, false, false, leftEdge, rightEdge));
+  }
+
+  /**
+   * Steps that leave a fresh machine in {@code IDLE}: nothing that starts a join, a probing or makes the node ready,
+   * and no leaf set event that could hand over.
+   */
+  @Provide
+  Arbitrary<Step> stepsThatKeepIdle() {
+    Arbitrary<Integer> member = Arbitraries.integers().between(0, MEMBER_COUNT - 1);
+    Arbitrary<Boolean> flag = Arbitraries.of(true, false);
+    return Arbitraries.oneOf(
+        Arbitraries.just(plain(new JoinInitiated<>(false))),
+        flag.map(hasTarget -> plain(new JoinRequestDue<>(hasTarget))),
+        Combinators.combine(flag, flag).as((isReady, isAuthenticated) -> {
+          CountingSupplier ready = new CountingSupplier(isReady);
+          CountingSupplier authenticated = new CountingSupplier(isAuthenticated);
+          return new Step(new AcceptedAnswerReceived<>(ready, authenticated), ready, authenticated);
+        }),
+        Arbitraries.just(plain(new StallDetected<>())),
+        Combinators.combine(member, views(), flag).as((who, view, isReady) -> {
+          CountingSupplier ready = new CountingSupplier(isReady);
+          return new Step(new ProbeAnswered<>(who, view, ready), ready, null);
+        }),
+        member.map(who -> plain(new ProbeWanted<>(who))),
+        Combinators.combine(member, flag).as((who, isReady) -> {
+          CountingSupplier ready = new CountingSupplier(isReady);
+          return new Step(new LeafSetMemberAdded<>(who, ready), ready, null);
+        }),
+        Combinators.combine(views(), flag).as((view, isReady) -> {
+          CountingSupplier ready = new CountingSupplier(isReady);
+          return new Step(new RetryDue<>(view, ready), ready, null);
+        }),
+        Arbitraries.just(plain(new NodeReadyChanged<>(false))));
+  }
+
+  /** Steps that leave a joining machine in {@code JOINING}: everything that keeps idle, plus the leaf set events. */
+  @Provide
+  Arbitrary<Step> stepsThatKeepJoining() {
+    return Arbitraries.oneOf(
+        stepsThatKeepIdle(),
+        Combinators.combine(views(), Arbitraries.of(true, false)).as((view, isReady) -> {
+          CountingSupplier ready = new CountingSupplier(isReady);
+          return new Step(new LeafSetMemberLost<>(view, ready), ready, null);
+        }),
+        Combinators.combine(views(), Arbitraries.of(true, false)).as((view, isReady) -> {
+          CountingSupplier ready = new CountingSupplier(isReady);
+          return new Step(new MemberDeclaredFaulty<>(view, ready), ready, null);
+        }));
+  }
+
+  /** a history after which the machine is in {@code IDLE} or {@code JOINING}, built so, not filtered */
+  @Provide
+  Arbitrary<List<Step>> historiesBeforeAnAnswerWasAccepted() {
+    Arbitrary<List<Step>> idle = stepsThatKeepIdle().list().ofMaxSize(20);
+    Arbitrary<List<Step>> joining =
+        Combinators.combine(stepsThatKeepIdle().list().ofMaxSize(10), stepsThatKeepJoining().list().ofMaxSize(20))
+            .as((beforeJoin, afterJoin) -> {
+              List<Step> history = new ArrayList<>(beforeJoin);
+              history.add(plain(new JoinInitiated<>(true)));
+              history.addAll(afterJoin);
+              return history;
+            });
+    return Arbitraries.oneOf(idle, joining);
+  }
+
+  /** a history after which the machine is probing, built so, not filtered: any history, probing requested, then answers that cannot end it */
+  @Provide
+  Arbitrary<List<Step>> historiesEndingInProbing() {
+    Arbitrary<Integer> member = Arbitraries.integers().between(0, MEMBER_COUNT - 1);
+    return Combinators.combine(
+            stepLists(),
+            views(),
+            Combinators.combine(member, growingViews()).as(Map::entry).list().ofMaxSize(10))
+        .as((history, view, answers) -> {
+          List<Step> steps = new ArrayList<>(history);
+          steps.add(plain(new ProbingRequested<>(view)));
+          for (Map.Entry<Integer, LeafSetView<Integer>> answer : answers) {
+            CountingSupplier notReady = new CountingSupplier(false);
+            steps.add(new Step(new ProbeAnswered<>(answer.getKey(), answer.getValue(), notReady), notReady, null));
+          }
+          return steps;
+        });
   }
 
   @Provide
@@ -227,10 +330,10 @@ class JoinStateMachinePropertyTest {
   }
 
   @Property
-  void aStallBeforeAnAnswerWasAcceptedChangesNothing(@ForAll("stepLists") List<Step> history) {
+  void aStallBeforeAnAnswerWasAcceptedChangesNothing(@ForAll("historiesBeforeAnAnswerWasAccepted") List<Step> history) {
     JoinStateMachine<Integer> machine = machineAfter(history);
     Phase before = machine.phase();
-    Assume.that(before == Phase.IDLE || before == Phase.JOINING);
+    assertTrue(before == Phase.IDLE || before == Phase.JOINING, "the history was meant to end before an answer was accepted: " + before);
     Snapshot snapshot = Snapshot.of(machine);
 
     List<Action<Integer>> actions = machine.handle(new StallDetected<>());
@@ -240,9 +343,9 @@ class JoinStateMachinePropertyTest {
   }
 
   @Property
-  void aRetryThatSeesAReadyNodeEndsTheProbing(@ForAll("stepLists") List<Step> history, @ForAll("views") LeafSetView<Integer> view) {
+  void aRetryThatSeesAReadyNodeEndsTheProbing(@ForAll("historiesEndingInProbing") List<Step> history, @ForAll("views") LeafSetView<Integer> view) {
     JoinStateMachine<Integer> machine = machineAfter(history);
-    Assume.that(machine.isProbing());
+    assertTrue(machine.isProbing(), "the history was meant to end in probing");
 
     machine.handle(new RetryDue<>(view, () -> true));
 
@@ -251,9 +354,8 @@ class JoinStateMachinePropertyTest {
   }
 
   @Property
-  void theLastAnswerEndsTheProbingOfANodeThatIsReadyAlready(@ForAll("views") LeafSetView<Integer> generated) {
+  void theLastAnswerEndsTheProbingOfANodeThatIsReadyAlready(@ForAll("nonEmptyViews") LeafSetView<Integer> generated) {
     LeafSetView<Integer> view = new LeafSetView<>(generated.window(), true, generated.hasFullWindow(), generated.leftEdge(), generated.rightEdge());
-    Assume.that(!view.window().isEmpty());
     JoinStateMachine<Integer> machine = new JoinStateMachine<>();
     machine.handle(new JoinInitiated<>(true));
     machine.handle(new ProbingRequested<>(view));
