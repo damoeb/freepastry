@@ -39,6 +39,8 @@ class ConstrainedRingTest {
   private static final int NODES = 40;
   private static final long WAIT_SECONDS = 30;
   private static final int REPLICAS = 4;
+  private static final long FILL_SIMULATED_MILLIS = TimeUnit.HOURS.toMillis(3);
+  private static final long FILL_WALL_SECONDS = 600;
 
   private Environment env;
   private final List<PastryNode> nodes = new ArrayList<>();
@@ -112,10 +114,16 @@ class ConstrainedRingTest {
 
   }
 
+  /**
+   * The tables fill in simulated time, which runs as fast as the selector thread gets CPU: a ring took 11 to 58
+   * simulated minutes to converge in 5 measured runs (about 3 s of wall time unloaded, over 50 s at a load average of
+   * 140). So the wait is bounded in simulated time, and the wall clock only guards against a hang.
+   */
   private void awaitFilledTables() throws Exception {
-    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(WAIT_SECONDS);
+    long deadlineMillis = env.getTimeSource().currentTimeMillis() + FILL_SIMULATED_MILLIS;
+    long wallDeadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(FILL_WALL_SECONDS);
     int wrong = wrongOrMissingSlots();
-    while (wrong > 0 && System.nanoTime() < deadline) {
+    while (wrong > 0 && env.getTimeSource().currentTimeMillis() < deadlineMillis && System.nanoTime() < wallDeadlineNanos) {
       Thread.sleep(100);
       wrong = wrongOrMissingSlots();
     }
