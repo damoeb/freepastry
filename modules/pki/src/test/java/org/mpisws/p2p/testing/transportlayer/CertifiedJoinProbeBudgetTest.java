@@ -58,6 +58,8 @@ class CertifiedJoinProbeBudgetTest {
       Id id = Id.build(String.format("%040X", 0x1000L * (n * 7919L % 997 + 1)));
       int port = freePort();
       Environment env = new Environment();
+      // bind loopback: without it the factory asks the host name, and on a host name that resolves to loopback it probes yahoo.com
+      env.getParameters().setString("socket_bindAddress", "127.0.0.1");
       environments.add(env);
       CertifiedSocketPastryNodeFactory factory = new CertifiedSocketPastryNodeFactory(store(certificateAuthorityTool, id), NO_PASSWORD, port, env);
       PastryNode node = factory.newNode();

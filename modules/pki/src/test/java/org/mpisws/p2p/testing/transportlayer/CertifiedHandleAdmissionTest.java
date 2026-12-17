@@ -327,6 +327,8 @@ class CertifiedHandleAdmissionTest {
 
   Environment environment() {
     Environment env = new Environment();
+    // bind loopback: without it the factory asks the host name, and on a host name that resolves to loopback it probes yahoo.com
+    env.getParameters().setString("socket_bindAddress", "127.0.0.1");
     environments.add(env);
     return env;
   }
